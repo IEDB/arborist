@@ -89,3 +89,14 @@ def sneaky(ctx):
 
 
 PIPELINE.target('weekly', ['combine'])
+PIPELINE.metric('proteins', 'Proteins assigned')
+
+
+@PIPELINE.gate
+def gate(current, baseline, config):
+  if baseline is None:
+    return 'GREEN', ['baseline established: nothing to compare with']
+  now, prev = current.get(('TOTAL', 'proteins'), 0), baseline.get(('TOTAL', 'proteins'), 0)
+  if prev and abs(now - prev) / prev >= 0.10:
+    return 'RED', [f'TOTAL proteins {prev:g} -> {now:g}']
+  return 'GREEN', []

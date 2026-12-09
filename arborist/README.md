@@ -32,4 +32,6 @@ _venv/bin/python -m pytest arborist/tests -q -p no:cacheprovider
 ```
 Offline, on a toy pipeline with the same shape as Arborist (`arborist/tests/toy/`).
 
+`python -m arborist dashboard` writes `home/dashboard/index.html`: what is published, recent runs with verdicts, totals over time, stage time and memory across runs. Every run also writes `runs/<id>/report.html`.
+
 Decisions and reasons: [DECISIONS.md](DECISIONS.md).

@@ -48,5 +48,24 @@ Branch `rewrite/arborist-cli`. Design source: `~/reports/1209-arborist-oom/rewri
     - **Why:** the report and the dashboard read one table; history is a query across runs.
 16. **Runs are tagged** with env, kind and any `--tag` (e.g. `golden`), so trends can exclude test and replay runs.
 
+## Reporting and the dashboard
+
+17. **The gate is a pipeline function, run by the framework after the jobs, not a stage.**
+    - **Why:** the gate compares with a *baseline run* chosen from the ledger. A stage's output must depend only on its declared inputs, or content keys would lie.
+    - **Consequence:** `@pipeline.gate fn(current, baseline, config) -> (level, findings)`. The verdict is stored in the ledger `gates` table. A run whose target produces no metrics is not gated.
+18. **Baseline = what is published for the env; otherwise the last finished weekly/refresh run of the env with metrics, never one tagged `golden`.** Runs with a different metrics schema version are not compared; the report says so.
+19. **One verdict line per run:** `[ENV] Arborist <run> GREEN|YELLOW|RED - <reason>`. A failed or interrupted run is RED with the failing stage/item. Otherwise the gate's level and first finding. With no gate in the target, GREEN "finished (no gate in this target)".
+20. **Report** (`runs/<id>/report.html`, `arborist report`) is generated from the ledger only. Sections:
+    - verdict and identity (inputs, code, tags)
+    - stages: job counts, summed job time, peak RSS vs declared memory, flagged when over budget
+    - failures with log tail and the exact resume command
+    - gate findings
+    - TOTAL metrics vs baseline, largest per-species changes
+    - output files with sizes and sha256
+    - what is published
+21. **Dashboard** (`home/dashboard/index.html`, `arborist dashboard`, rewritten after every run):
+    - **Contents:** published pointers, recent runs with verdicts, TOTAL metrics over time with a trend line, per-stage time and peak memory across runs.
+    - **Form:** static HTML with no server and no JavaScript. Golden and non-weekly runs stay out of the trends.
+
 ## Modules (port or wrap)
 Filled in as stages are wired.

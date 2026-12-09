@@ -60,6 +60,8 @@ class Pipeline:
   items: dict = field(default_factory=dict)
   targets: dict = field(default_factory=dict)
   resolvers: dict = field(default_factory=dict)
+  metric_labels: dict = field(default_factory=dict)
+  gate_fn: object = None
 
   def stage(self, *, inputs=(), outputs=(), params=(), files=(), per=None,
             mem_gb=1.0, threads=1, code=(), metrics=False, name=None):
@@ -80,6 +82,21 @@ class Pipeline:
       )
       return fn
     return register
+
+  def metric(self, name, label):
+    """Human label for a metric name, used by reports and the dashboard."""
+    self.metric_labels[name] = label
+
+  def gate(self, fn):
+    """Register the gate: fn(current, baseline, config) -> (level, findings).
+
+    current/baseline are {(species, metric): value} from the ledger; baseline is
+    None when there is nothing to compare with. level is GREEN, YELLOW or RED;
+    findings is a list of short strings. The framework runs it after the jobs,
+    stores the verdict in the ledger and publish refuses anything not GREEN.
+    """
+    self.gate_fn = fn
+    return fn
 
   def fan_out(self, kind, *, stage):
     """Declare that items of `kind` are read from `stage`'s output by the decorated fn."""

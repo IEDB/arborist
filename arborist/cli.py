@@ -123,7 +123,7 @@ def cmd_status(home, args):
 
 
 def cmd_runs(home, args):
-  for r in home.ledger.q('SELECT * FROM runs ORDER BY started DESC, id DESC LIMIT ?', args.limit):
+  for r in home.ledger.q('SELECT * FROM runs ORDER BY started DESC, rowid DESC LIMIT ?', args.limit):
     tags = ','.join(home.ledger.tags(r['id']))
     print(f'{r["id"]:<32} {r["status"]:<12} {r["started"]}  [{tags}]')
   return 0
@@ -155,6 +155,12 @@ def cmd_rollback(home, args):
 def cmd_ledger(home, args):
   counts = rebuild(home.ledger, home.store, home.runs)
   print('ledger rebuilt: ' + ', '.join(f'{k} {v}' for k, v in counts.items()))
+  return 0
+
+
+def cmd_dashboard(home, args):
+  from .dashboard import write_dashboard
+  print(write_dashboard(home, limit=args.limit))
   return 0
 
 
@@ -209,6 +215,10 @@ def parser():
   r = sub.add_parser('ledger', help='ledger maintenance')
   r.add_argument('action', choices=['rebuild'])
   r.set_defaults(fn=cmd_ledger)
+
+  r = sub.add_parser('dashboard', help='write home/dashboard/index.html (runs and trends)')
+  r.add_argument('--limit', type=int, default=30)
+  r.set_defaults(fn=cmd_dashboard)
   return p
 
 

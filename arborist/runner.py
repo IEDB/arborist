@@ -301,6 +301,28 @@ def _finish_run(home, run_id, status):
   (home.runs / run_id / 'result.json').write_text(json.dumps(result, indent=2))
 
 
+def run_gate(home, run_id):
+  """Compare this run's metrics with its baseline using the pipeline's gate; store the verdict."""
+  gate_fn = home.pipeline.gate_fn
+  if gate_fn is None:
+    return None
+  ledger = home.ledger
+  current, schema = ledger.metric_map(run_id)
+  if not current:
+    return None                       # this target produced no metrics: nothing to gate
+  baseline_id = ledger.baseline(run_id)
+  baseline = None
+  if baseline_id:
+    baseline, base_schema = ledger.metric_map(baseline_id)
+    if base_schema != schema:
+      baseline = None
+  level, findings = gate_fn(current, baseline, home.config)
+  if level not in ('GREEN', 'YELLOW', 'RED'):
+    raise RunError(f'gate returned level {level!r}; expected GREEN, YELLOW or RED')
+  ledger.set_gate(run_id, baseline_id if baseline is not None else None, level, list(findings))
+  return level
+
+
 def _execute(home, run_id, manifest, out):
   run = Run(home, run_id, manifest, out)
   try:
@@ -310,9 +332,15 @@ def _execute(home, run_id, manifest, out):
     out(f'interrupted. resume with: arborist resume {run_id}')
     raise
   _finish_run(home, run_id, 'failed' if failed else 'done')
-  try:
+  try:                                # nothing below may hide the run's own result
+    if not failed:
+      level = run_gate(home, run_id)
+      if level:
+        out(f'gate    {level}')
+    from .dashboard import write_dashboard
     from .report import write_report
     write_report(home, run_id)
-  except Exception as error:          # a broken report must never hide the run's own result
-    out(f'warning: report not written: {error}')
+    write_dashboard(home)
+  except Exception as error:
+    out(f'warning: gate/report not completed: {error}')
   return failed

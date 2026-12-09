@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS events (
   at TEXT, run_id TEXT, kind TEXT, detail TEXT);
 CREATE TABLE IF NOT EXISTS fingerprints (
   path TEXT PRIMARY KEY, size INTEGER, mtime_ns INTEGER, sha256 TEXT);
+CREATE TABLE IF NOT EXISTS gates (
+  run_id TEXT PRIMARY KEY, baseline TEXT, level TEXT, findings TEXT, at TEXT);
 """
 
 NO_ITEM = ''
@@ -78,9 +80,9 @@ class Ledger:
   def latest_run(self, statuses=None):
     if statuses:
       marks = ','.join('?' * len(statuses))
-      return self.one(f'SELECT * FROM runs WHERE status IN ({marks}) ORDER BY started DESC, id DESC LIMIT 1',
+      return self.one(f'SELECT * FROM runs WHERE status IN ({marks}) ORDER BY started DESC, rowid DESC LIMIT 1',
                       *statuses)
-    return self.one('SELECT * FROM runs ORDER BY started DESC, id DESC LIMIT 1')
+    return self.one('SELECT * FROM runs ORDER BY started DESC, rowid DESC LIMIT 1')
 
   def tags(self, run_id):
     return [r['tag'] for r in self.q('SELECT tag FROM run_tags WHERE run_id=? ORDER BY tag', run_id)]
@@ -128,6 +130,37 @@ class Ledger:
     if species is None:
       return self.q('SELECT * FROM metrics WHERE run_id=? ORDER BY species, metric', run_id)
     return self.q('SELECT * FROM metrics WHERE run_id=? AND species=? ORDER BY metric', run_id, species)
+
+  def metric_map(self, run_id):
+    """({(species, metric): value}, schema) for one run; ({}, None) when it has none."""
+    rows = self.metrics(run_id)
+    schemas = {r['schema'] for r in rows}
+    return {(r['species'], r['metric']): r['value'] for r in rows}, (max(schemas) if schemas else None)
+
+  def baseline(self, run_id):
+    """The run a new run is compared with: what is published for its env, else the
+    last finished regular run (weekly or refresh, not tagged golden) before it."""
+    run = self.run(run_id)
+    latest = self.published(run['env']).get('latest')
+    if latest and latest != run_id:
+      return latest
+    row = self.one(
+      "SELECT r.id FROM runs r WHERE r.env=? AND r.status='done' AND r.id<>? AND r.started<=? "
+      "AND r.kind IN ('weekly','refresh') "
+      "AND NOT EXISTS (SELECT 1 FROM run_tags t WHERE t.run_id=r.id AND t.tag='golden') "
+      "AND EXISTS (SELECT 1 FROM metrics m WHERE m.run_id=r.id) "
+      "ORDER BY r.started DESC, r.rowid DESC LIMIT 1", run['env'], run_id, run['started'])
+    return row['id'] if row else None
+
+  def set_gate(self, run_id, baseline, level, findings):
+    self.db.execute('INSERT OR REPLACE INTO gates VALUES (?,?,?,?,?)',
+                    (run_id, baseline, level, json.dumps(findings), now()))
+
+  def gate(self, run_id):
+    row = self.one('SELECT * FROM gates WHERE run_id=?', run_id)
+    if row is None:
+      return None
+    return {'baseline': row['baseline'], 'level': row['level'], 'findings': json.loads(row['findings'])}
 
   # publishing ---------------------------------------------------------
   def set_published(self, env, slot, run_id):
