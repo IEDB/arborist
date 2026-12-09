@@ -200,7 +200,7 @@ The only script here that writes outside arborist-dev. Two destinations:
 
 | Destination | Payload |
 |---|---|
-| `arborist` (prod) | all of `build/species/` — a full mirror, `--delete`, ~83 G |
+| `arborist` (prod) | every species dir under `build/species/`, copied whole, **never deleting** anything on prod, ~83 G |
 | `dmarrama@pepmatch-curation` | every `.pepidx`, flattened into `/media/data/pepmatch/proteomes/` as `<taxon>_<k>mers.pepidx` |
 
 ```sh
@@ -216,10 +216,23 @@ mv /var/lib/arborist-uniprot-watch/HOLD-<release> \
    /var/lib/arborist-uniprot-watch/APPROVED-<release>
 ```
 
-Order of operations: check the gate → prove both hosts reachable → build k=3
-indexes → hardlink-snapshot prod's tree → mirror to prod → sync indexes to
-pepmatch-curation → checksum both → drop the snapshot → record
-`last_sync_completed`.
+Order of operations: check the gate → prove both hosts reachable → build the
+empty-species skip list → build k=3 indexes → hardlink-snapshot prod's tree →
+copy to prod → sync indexes to pepmatch-curation → checksum both → drop the
+snapshot → record `last_sync_completed`.
+
+**No deletes, whole dirs.** Files that exist on prod but not on dev stay. Each
+species dir is copied in full (fasta, `.pepidx`, `species-data.tsv`,
+`proteome-list.tsv`, fragment/synonym JSON, assignments), so a dir never mixes a
+new fasta with an old index. The checksum step uses the same rules.
+
+**Empty-species guard.** If a species' dev `proteome.fasta` is zero bytes and
+prod's is non-empty, the whole species dir is left untouched on prod (dev's
+`species-data.tsv` etc. would otherwise disagree with prod's fasta). Dev-empty
+species that prod lacks or has empty sync normally. The script logs the count and
+taxa, and on `--confirm` writes the list (rsync exclude patterns, `/<taxon>/`) to
+`/var/log/arborist-uniprot/promote-skipped-species-<release>.txt`; `--dry-run`
+prints it too.
 
 The snapshot is `cp -al`, not a copy: prod has 104 G free and the tree is 83 G,
 so a real copy would nearly fill the disk. Hardlinks cost directory entries, and

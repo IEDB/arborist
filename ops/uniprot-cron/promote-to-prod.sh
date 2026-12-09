@@ -4,7 +4,12 @@
 #   sudo ops/uniprot-cron/promote-to-prod.sh --dry-run
 #   sudo ops/uniprot-cron/promote-to-prod.sh --confirm
 #
-#   arborist.lji.org          <- all of build/species/, a full mirror
+#   arborist.lji.org          <- every species dir under build/species/, copied
+#                                whole (fasta, index, metadata together). Nothing
+#                                is ever deleted on prod: files prod has and dev
+#                                lacks stay. A species whose dev proteome.fasta
+#                                is empty while prod's is not is left untouched
+#                                entirely (see the empty-species guard below).
 #   pepmatch-curation.lji.org <- every .pepidx, flattened into one directory
 #
 # Refuses unless the gate passed or Dan approved. This is the only script in the
@@ -15,6 +20,7 @@ BUILD_HOST_FQDN=arborist-dev.lji.org
 REPO=/mnt/data/arborist
 SPECIES_DIR="$REPO/build/species"
 STATE_DIR=/var/lib/arborist-uniprot-watch
+LOG_DIR=/var/log/arborist-uniprot
 
 PROD_HOST=arborist
 PROD_SPECIES=/mnt/data/arborist/build/species
@@ -70,6 +76,34 @@ ssh "${PEPMATCH_SSH[@]}" "$PEPMATCH_HOST" true \
   || die "cannot ssh $PEPMATCH_HOST with $PEPMATCH_KEY"
 log "both destinations reachable"
 
+# --- empty-species guard. A species whose dev proteome.fasta is zero bytes while
+# prod already has a non-empty one is left wholly untouched on prod: dev's
+# species-data.tsv and the rest would otherwise disagree with prod's fasta.
+# Dev-empty species that prod lacks, or has empty, sync normally. The list is
+# also the rsync exclude file (anchored per-dir patterns), so the sync and the
+# checksum verification skip exactly the same dirs.
+exclude_file=$(mktemp /tmp/promote-exclude.XXXXXX)
+trap 'rm -rf "${staging:-}" "$exclude_file"' EXIT
+dev_empty=$(find "$SPECIES_DIR" -mindepth 2 -maxdepth 2 -name proteome.fasta -size 0 -printf '%P\n') \
+  || die "could not list empty proteomes on dev; nothing transferred"
+prod_nonempty=$(ssh "${SSH_OPTS[@]}" "$PROD_HOST" \
+  "find '$PROD_SPECIES' -mindepth 2 -maxdepth 2 -name proteome.fasta -size +0 -printf '%P\n'") \
+  || die "could not list non-empty proteomes on $PROD_HOST; nothing transferred"
+mapfile -t skipped < <(comm -12 \
+  <(sed -n 's|/proteome\.fasta$||p' <<<"$dev_empty" | sort -u) \
+  <(sed -n 's|/proteome\.fasta$||p' <<<"$prod_nonempty" | sort -u))
+{
+  echo "# species left untouched on prod: dev proteome.fasta is empty, prod's is not"
+  for taxon in "${skipped[@]}"; do echo "/$taxon/"; done
+} > "$exclude_file"
+log "empty-species guard: ${#skipped[@]} species left untouched on prod: ${skipped[*]:-none}"
+if (( ! dry_run )); then
+  skip_record="$LOG_DIR/promote-skipped-species-$release.txt"
+  mkdir -p "$LOG_DIR" && cp "$exclude_file" "$skip_record" \
+    || die "could not write $skip_record; nothing transferred"
+  log "skipped-species list written to $skip_record"
+fi
+
 # --- k=3 indexes. Arborist only builds k=5; pepmatch-curation serves 3-mers for
 # a short list of heavily queried species.
 if (( dry_run )); then
@@ -94,14 +128,13 @@ else
     || die "could not snapshot prod; nothing transferred"
 fi
 
-log "mirroring build/species/ -> $PROD_HOST:$PROD_SPECIES"
-rsync "${rsync_common[@]}" --delete "$SPECIES_DIR/" "$PROD_HOST:$PROD_SPECIES/" \
+log "copying build/species/ -> $PROD_HOST:$PROD_SPECIES (no deletes; ${#skipped[@]} species skipped)"
+rsync "${rsync_common[@]}" --exclude-from="$exclude_file" "$SPECIES_DIR/" "$PROD_HOST:$PROD_SPECIES/" \
   || die "prod rsync failed; snapshot $snapshot retained for rollback"
 
 # --- pepmatch-curation: only the indexes, flattened to <taxon>_<k>mers.pepidx.
 # No --partial: a reader mmapping a half-written index is the failure this avoids.
 staging=$(mktemp -d /tmp/pepidx-promote.XXXXXX)
-trap 'rm -rf "$staging"' EXIT
 count=0
 for index in "$SPECIES_DIR"/*/proteome_*mers.pepidx; do
   [[ -e "$index" ]] || continue
@@ -122,16 +155,17 @@ rsync "${pepmatch_rsync[@]}" -e "$(pepmatch_ssh_cmd)" \
   || die "pepmatch rsync failed; prod is already updated, snapshot $snapshot retained"
 
 # --- verify. rsync -c re-reads and compares content on both sides. Only
-# transfers and deletions count; directory mtimes do not.
+# transfers count; directory mtimes do not. Never --delete: prod-only files are
+# expected.
 differs() {
-  rsync -acn --itemize-changes "$@" | grep -Eq '^(>|<|c|\*)'
+  rsync -acn --itemize-changes "$@" | grep -Eq '^(>|<|c)'
 }
 
 if (( dry_run )); then
   log "dry-run: skipping checksum verification"
 else
   log "verifying prod by checksum"
-  differs --delete "$SPECIES_DIR/" "$PROD_HOST:$PROD_SPECIES/" \
+  differs --exclude-from="$exclude_file" "$SPECIES_DIR/" "$PROD_HOST:$PROD_SPECIES/" \
     && die "prod differs after sync; snapshot $snapshot retained"
   log "verifying pepmatch by checksum"
   differs -e "$(pepmatch_ssh_cmd)" "$staging/" "$PEPMATCH_HOST:$PEPMATCH_DIR/" \
@@ -154,4 +188,4 @@ PY
 fi
 
 (( dry_run )) && { log "dry-run complete. Nothing was written."; exit 0; }
-log "promoted $release: prod mirrored, $count indexes on pepmatch-curation."
+log "promoted $release: prod synced (${#skipped[@]} species left untouched), $count indexes on pepmatch-curation."
