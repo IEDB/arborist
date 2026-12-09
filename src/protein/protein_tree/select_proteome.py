@@ -22,6 +22,12 @@ REPLACEMENT_TAXON_IDS = {
   3240644: 270478, 3241303: 390157, 10002316: 694009, 10002383: 1415852, 10002948: 2015376
 }
 MAX_HTTP_ATTEMPTS = 8
+# A 200 response with no FASTA records is retried once, not MAX_HTTP_ATTEMPTS
+# times. Most are permanently hollow candidates: 655 of 2838 fetches in the
+# 2026_04 run burned all 8 attempts (~254 s each, 46 h of a 75.7 h stage), and
+# no real recovery needed more than 4. After this the record-less file is kept
+# and the caller falls back to orphans.
+MAX_EMPTY_BODY_ATTEMPTS = 2
 # Connect/read timeouts per HTTP request. The read timeout bounds the wait
 # between stream chunks, not total transfer time, so large FASTA streams are
 # unaffected; without it a server half-closed connection blocks forever
@@ -301,6 +307,7 @@ class ProteomeSelector:
     url = f'https://rest.uniprot.org/uniprotkb/stream?format=fasta&includeIsoform=true&query=(proteome:{proteome_id})'
     proteome_file = self.species_path / f'{proteome_id}.fasta'
     part_file = self.species_path / f'{proteome_id}.fasta.part'
+    empty_bodies = 0
     for attempt in range(1, MAX_HTTP_ATTEMPTS + 1):
       print(f'[fetch] streaming proteome {proteome_id} (candidate {attempt} phase)', file=sys.stderr, flush=True)
       try:
@@ -324,9 +331,11 @@ class ProteomeSelector:
       # raise_for_status cannot catch. Validate we actually got FASTA and retry
       # with backoff; if it never recovers the (record-less) file is kept, and
       # the caller falls back to orphans.
-      if not self._has_fasta_records(part_file) and attempt < MAX_HTTP_ATTEMPTS:
-        time.sleep(2 ** attempt)
-        continue
+      if not self._has_fasta_records(part_file):
+        empty_bodies += 1
+        if empty_bodies < MAX_EMPTY_BODY_ATTEMPTS and attempt < MAX_HTTP_ATTEMPTS:
+          time.sleep(2 ** attempt)
+          continue
       part_file.replace(proteome_file)
       return
 

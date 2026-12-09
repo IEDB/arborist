@@ -15,7 +15,8 @@ from requests.exceptions import ChunkedEncodingError, HTTPError
 from protein_tree import alert, skipped_proteomes
 from protein_tree import select_proteome as sp_mod
 from protein_tree.select_proteome import (
-  MAX_HTTP_ATTEMPTS, ProteomeFetchError, ProteomeSelector, proteome_complete,
+  MAX_EMPTY_BODY_ATTEMPTS, MAX_HTTP_ATTEMPTS, ProteomeFetchError, ProteomeSelector,
+  proteome_complete,
 )
 
 TAXON = 2485925
@@ -114,6 +115,40 @@ def test_all_retries_fail_raises_and_leaves_no_file(silo):
   assert raised.value.attempts == MAX_HTTP_ATTEMPTS
   assert len(session.calls) == MAX_HTTP_ATTEMPTS
   assert _dir_names(path) == []  # neither UP001055208.fasta nor a .part leftover
+
+
+def test_empty_body_is_retried_once_then_the_hollow_file_is_kept(silo):
+  path = silo.species_path(TAXON)
+  hollow = _Resp(chunks=[b'Error encountered when streaming data. Please try again later.'])
+  session = _Session(hollow)  # every attempt is hollow
+  sel = _selector(path, None, session)
+
+  sel._fetch_proteome_file('UP1')
+
+  assert len(session.calls) == MAX_EMPTY_BODY_ATTEMPTS == 2
+  assert not sel._has_fasta_records(path / 'UP1.fasta')  # kept; caller falls back to orphans
+
+
+def test_empty_body_then_fasta_recovers_on_the_retry(silo):
+  path = silo.species_path(TAXON)
+  session = _Session(_Resp(chunks=[b'']), _Resp())
+  sel = _selector(path, None, session)
+
+  sel._fetch_proteome_file('UP1')
+
+  assert len(session.calls) == 2
+  assert (path / 'UP1.fasta').read_text() == FASTA
+
+
+def test_http_errors_do_not_use_up_the_empty_body_budget(silo):
+  path = silo.species_path(TAXON)
+  session = _Session(_Resp(status=500), _Resp(status=500), _Resp(chunks=[b'']), _Resp())
+  sel = _selector(path, None, session)
+
+  sel._fetch_proteome_file('UP1')
+
+  assert len(session.calls) == 4
+  assert (path / 'UP1.fasta').read_text() == FASTA
 
 
 def test_partial_stream_never_leaves_a_fasta(silo):
