@@ -13,9 +13,11 @@ Branch `rewrite/arborist-cli`. Design source: `~/reports/1209-arborist-oom/rewri
 3. **A stage is a Python function with declared `inputs`, `outputs`, `params`, `files`, `per`, `mem_gb`, `threads`, `code`.**
    - **Why:** the dependency graph, the keys and the plan come from declarations only. Nothing is inferred from paths.
    - **Consequence:** a stage that reads something undeclared fails with `UndeclaredError`.
-4. **Content key = sha256 of (stage, code version, parameter values, content of declared input files, fan-out item, keys of declared inputs, force salt).**
+4. **Job key = sha256 of (stage, code version, parameter values, content of declared input files, fan-out item, *content* of declared inputs' outputs, force salt).**
    - **Why:** "in place" must mean "built from exactly these inputs and this code". Timestamps lie, and file existence lies more.
    - **Consequence:** a new FASTA means a new proteome key, which means a new index key. A stale index can never be used next to it.
+   - **Early cutoff** (changed in milestone 3, found by a test): an input counts by the sha256 of its output files, not by its own key. A rebuilt stage that produces identical bytes leaves everything downstream in place. Example: the organism tree is rebuilt every week, but assign only reruns when what it reads actually changed.
+   - **Cost:** a stage whose input must still be (re)built shows as `pending (waits for X, then decided by its output)`. The plan says so, rather than guessing.
 5. **Code version = hash of the stage's module file plus declared extra files (`code=` globs).**
    - **Why:** this is the safe choice offered to Dan: any edit rebuilds, while a forgotten manual version bump would reuse stale output.
    - **Consequence:** cosmetic edits to a stage module rebuild that stage and its dependents.
@@ -39,7 +41,8 @@ Branch `rewrite/arborist-cli`. Design source: `~/reports/1209-arborist-oom/rewri
     - **Why:** the species list is data. Its jobs are planned once the list exists.
     - **Consequence:** the plan shows per-species stages as `pending` until `organism` is in place.
 12. **`--force` salts the forced jobs' keys with the run id.**
-    - **Why:** the store is append-only. A forced rebuild gets a new key and dependents follow, and `resume` of the same run reuses what it already rebuilt.
+    - **Why:** the store is append-only. A forced rebuild gets a new key, and `resume` of the same run reuses what it already rebuilt.
+    - **Consequence:** dependents rebuild only if the forced output differs (early cutoff).
 13. **Resume = re-plan the same run.**
     - **Why:** a single rule for every stage. Finished keys are in place, so only the rest runs.
     - **Consequence:** there is no per-stage resume logic anywhere.
@@ -47,6 +50,15 @@ Branch `rewrite/arborist-cli`. Design source: `~/reports/1209-arborist-oom/rewri
 15. **Metrics are a pipeline output** (`metrics.tsv`, long format, `#arborist-metrics schema=N` header), loaded into the ledger per run, including runs that reuse the artifact.
     - **Why:** the report and the dashboard read one table; history is a query across runs.
 16. **Runs are tagged** with env, kind and any `--tag` (e.g. `golden`), so trends can exclude test and replay runs.
+
+### Added in milestone 3
+
+- **Hints** (`hints=[...]`): an upstream stage a stage may read without it entering the key. Used once, for proteome selection: a selection is identified by UniProt release + species, as today. The species row and peptides used for the tiebreak are read as hints, so the weekly IEDB update does not reselect proteomes.
+- **Secrets** (`secrets=[...]`): params passed to the stage but never keyed or recorded (the MySQL password file path).
+- **Split stages** (`split='species'`): one job writes `<first output>/<item>/` per item. A per-item consumer is keyed only on its own item directory, so a species whose peptides and sources did not change keeps its assign result. Test: one peptide of species 108 changed, only assign [108] reran.
+- **Explicit version** (`version='...'`): replaces source hashing for one stage. Used only for proteome. A UniProt fetch for every species must not be triggered by a code edit. Reselection happens on a new release, a version bump, or `arborist rerun proteome --species X`. **Decision for Dan**, kept at today's behaviour until he says otherwise.
+- **`--species`** on `run` and `rerun`: restrict per-species stages to some species. Stages that need every species (combine) are listed as pending and not run.
+- **Resolvers see every value**, not just `auto`: they pick (newest readable IEDB snapshot) and refuse (an unreadable snapshot, with the readable list) at plan time, before anything runs.
 
 ## Reporting and the dashboard
 
@@ -68,4 +80,23 @@ Branch `rewrite/arborist-cli`. Design source: `~/reports/1209-arborist-oom/rewri
     - **Form:** static HTML with no server and no JavaScript. Golden and non-weekly runs stay out of the trends.
 
 ## Modules (port or wrap)
-Filled in as stages are wired.
+
+| Stage | Today | Decision | Reason |
+|---|---|---|---|
+| `iedb` | `update-cache`, `mysql2tsv` (MySQL → TSV.gz cache) | **rewrite** (small) | the piping itself. Snapshot chosen/validated at plan time; password via a 0600 option file, never on argv; `iedb.dump` replays a saved dump offline. Output formatting keeps mysql2tsv's quirks (CR stripped; `NULL` removed from every field, substrings included, as `qsv replace` does). |
+| `taxdmp` | Makefile curl + hand-edited `TAXDMP_VERSION` | **rewrite** (small) | param `taxdmp.version`; `taxdmp.file` for an offline copy |
+| `uniprot.release` | read from headers only by the watch | **param + resolver** | `auto` reads `x-uniprot-release`; the release keys proteome selections |
+| `iedb_tables` | Nanobot DB + `peptide.sql`, `peptide_source.sql`, `map_structure_ids.py` | **port the piping, keep the SQL and the mapping code** | plain SQLite with Nanobot's column types (from `src/iedb/column.tsv`/`datatype.tsv`), so SQL sorts identically. Keeps a Makefile quirk on purpose: peptide counts come from the unmapped rows. |
+| `organism` | `src/organism/*.py` (James) | **wrap, scripts unchanged** | same arguments as the Makefile recipes, a private SQLite file; `qsv sort` done in Python. No Nanobot. The output database also gets the prefix table ldtab needs. |
+| `organism_owl` | `ldtab export` + `robot merge` recipes | **wrap** | same commands; Java tools from `bin/` |
+| `protein_inputs` | allergen.org curl, `csv2tsv.py`, `allergen_species_map.py`, copies of curated TSVs | **wrap** | scripts unchanged, run in a private `build/arborist` |
+| `species_data` | each assign process read the full peptide table | **new (piping)** | one pass writes per-species Parquet slices (dtypes exactly as the full-table read). Enables per-species keys. |
+| `proteome` | `select_proteome.py` loop, mutable `build/species` | **adapter, selector unchanged** | `ProteomeSelector` per species in a private build dir. Only selection files are kept, so stale `*mers` indexes and old ARC caches can never travel. `proteome.source` = `uniprot` or a directory to import (an existing `build/species`, a golden copy). |
+| `assign` | `assign.py` loop with module globals | **adapter, handler unchanged** | `AssignmentHandler` per species in a private build dir, with symlinks to the read-only selection. Reproduces `expected-assignments.tsv` for the two non-vertebrate fixture species. |
+| `combine` | `assign.combine_data` (all species in memory) | **port** | assignments and sources streamed line by line, in numeric species order; species-data keeps the polars logic. Only active species are combined; today every directory under `build/species` is, including inactive ones. Difference to be measured on the golden build. |
+
+**Not verified on this workstation:**
+- **vertebrate assignment:** ARC imports `Bio.Blast.Applications`, which the local Biopython lacks; dev's environment has it
+- **network and MySQL paths:** snapshot listing, table fetch, taxdmp/allergen download, UniProt selection
+- **byte equality with today's outputs:** needs the golden build
+- **ARC cache (changed behaviour):** today, a vertebrate's `arc-results.tsv` stays in the mutable species directory and is reused by the next run. Here it is not carried over, which is hidden state. A vertebrate whose slice changed reruns ARC. The cost of this has not been measured.

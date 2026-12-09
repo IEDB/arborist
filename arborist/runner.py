@@ -93,7 +93,7 @@ class Run:
   def plan(self):
     return make_plan(self.home.pipeline, self.home.config, self.home.ledger, self.home.store,
                      self.manifest['stages'], force=self.force, salt=self.manifest['salt'],
-                     resolved=self.manifest['resolved'])
+                     resolved=self.manifest['resolved'], only=self.manifest.get('only'))
 
   def _record(self, job, **fields):
     """Update the job row; final states are also appended to runs/<id>/jobs.jsonl (ledger rebuild)."""
@@ -116,12 +116,12 @@ class Run:
   def _spec(self, job, tmp):
     pipeline, store = self.home.pipeline, self.home.store
     inputs = {}
-    for dep, key in job.inputs.items():
-      if isinstance(key, dict):
-        inputs[dep] = {item: str(store.path(dep, item, k)) for item, k in key.items()}
+    for dep, ref in job.refs.items():
+      if 'many' in ref:
+        inputs[dep] = {item: str(store.path(dep, item, k)) for item, k in ref['many'].items()}
       else:
-        item = job.item if pipeline.stages[dep].per else None
-        inputs[dep] = str(store.path(dep, item, key))
+        path = store.path(dep, ref['item'], ref['key'])
+        inputs[dep] = str(path / ref['sub']) if ref.get('sub') else str(path)
     return {
       'pipeline': self.home.config.pipeline,
       'pipeline_path': list(self.home.config.pipeline_path),
@@ -250,25 +250,29 @@ class Run:
     return failed
 
 
-def start(home, target, kind=None, force=(), tags=(), out=print, no_deps=False):
+def start(home, target, kind=None, force=(), tags=(), out=print, no_deps=False, only=None):
   """Plan and execute a new run of `target`; returns (run_id, failed_jobs)."""
   pipeline, config = home.pipeline, home.config
   stages = pipeline.expand(target)
   kind = kind or target
+  only = sorted(set(only)) if only else None
   with home.lock():
     home.store.clear_tmp()
     run_id = home.new_run_id(kind)
-    probe = make_plan(pipeline, config, home.ledger, home.store, stages, force=set(force), salt=run_id)
+    probe = make_plan(pipeline, config, home.ledger, home.store, stages, force=set(force), salt=run_id,
+                      only=only)
     if no_deps:
       upstream = [j for j in probe.to_build() if j.stage not in stages]
-      if upstream:
+      waiting = [n for n in probe.pending if n not in stages]
+      if upstream or waiting:
         names = sorted({j.stage for j in upstream})
-        raise PlanError('not in place, and --no-deps forbids building it: '
-                        + ', '.join(f'{n} ({next(j.reason for j in upstream if j.stage == n)})' for n in names)
-                        + f'\nrun: arborist run {names[0]}')
+        parts = [f'{n} ({next(j.reason for j in upstream if j.stage == n)})' for n in names]
+        parts += [f'{n} ({probe.pending[n]})' for n in waiting]
+        raise PlanError('not in place, and --no-deps forbids building it: ' + ', '.join(parts)
+                        + f'\nrun: arborist run {(names or waiting)[0]}')
     manifest = {
       'id': run_id, 'env': config.env, 'kind': kind, 'target': target, 'stages': stages,
-      'force': [list(f) if isinstance(f, tuple) else f for f in force], 'salt': run_id,
+      'force': [list(f) if isinstance(f, tuple) else f for f in force], 'salt': run_id, 'only': only,
       'resolved': probe.resolved, 'config': str(config.path),
       'code': _git_sha(pipeline.root), 'host': socket.gethostname(), 'started': now(),
       'tags': sorted({config.env, kind, *tags}),

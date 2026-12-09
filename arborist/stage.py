@@ -36,11 +36,15 @@ class Stage:
   inputs: tuple
   outputs: tuple
   params: tuple
-  files: tuple      # params whose value is a file path; its content feeds the key
+  files: tuple      # params whose value is a file/dir path; its content feeds the key ('' = none)
+  secrets: tuple    # params passed to the stage but never part of the key (credential paths)
+  hints: tuple      # upstream stages the stage may read, deliberately not part of its key
   per: str | None   # fan-out kind ('species') or None for one job
+  split: str | None # this single job writes one <item>/ subdirectory per item of this kind
   mem_gb: float
   threads: int
   code: tuple       # extra source files (globs, relative to pipeline root)
+  version: str | None  # explicit code version: replaces source hashing (only for very costly stages)
   metrics: bool     # outputs include metrics.tsv to load into the ledger
   description: str
 
@@ -63,8 +67,19 @@ class Pipeline:
   metric_labels: dict = field(default_factory=dict)
   gate_fn: object = None
 
-  def stage(self, *, inputs=(), outputs=(), params=(), files=(), per=None,
-            mem_gb=1.0, threads=1, code=(), metrics=False, name=None):
+  def stage(self, *, inputs=(), outputs=(), params=(), files=(), secrets=(), hints=(), per=None,
+            split=None, mem_gb=1.0, threads=1, code=(), version=None, metrics=False, name=None):
+    """Declare a stage. Beyond inputs/outputs/params:
+
+    files:   params naming input files or directories, keyed by their content
+    secrets: params the stage reads but that never enter the key (e.g. a password file path)
+    hints:   upstream stages the stage reads without them entering its key. Use only
+             where an output is defined by something else on purpose (proteome
+             selection is identified by UniProt release and species, as today).
+    per:     fan-out kind: one job per item (species)
+    split:   one job whose output holds one <item>/ directory per item; a per-item
+             consumer is then keyed on the content of its own item directory only
+    """
     def register(fn):
       stage_name = name or fn.__name__
       if stage_name in self.stages:
@@ -73,11 +88,13 @@ class Pipeline:
         raise DeclarationError(f'stage {stage_name!r} declares no outputs')
       if metrics and 'metrics.tsv' not in outputs:
         raise DeclarationError(f'stage {stage_name!r} has metrics=True but no metrics.tsv output')
+      if per and split:
+        raise DeclarationError(f'stage {stage_name!r} cannot be both per-item and split')
       self.stages[stage_name] = Stage(
         name=stage_name, fn=fn, inputs=tuple(inputs), outputs=tuple(outputs),
-        params=tuple(params) + tuple(p for p in files if p not in params),
-        files=tuple(files), per=per, mem_gb=float(mem_gb), threads=int(threads),
-        code=tuple(code), metrics=metrics,
+        params=tuple(params) + tuple(p for p in (*files, *secrets) if p not in params),
+        files=tuple(files), secrets=tuple(secrets), hints=tuple(hints), per=per, split=split,
+        mem_gb=float(mem_gb), threads=int(threads), code=tuple(code), version=version, metrics=metrics,
         description=(inspect.getdoc(fn) or '').split('\n')[0],
       )
       return fn
@@ -106,7 +123,11 @@ class Pipeline:
     return register
 
   def resolver(self, param):
-    """Register fn(config) -> concrete value, called when the param is set to 'auto'."""
+    """Register fn(value, config) -> concrete value for `param`.
+
+    Called at plan time for every value of the param ('auto' included), so it
+    can both pick a value and refuse a bad one with a clear message.
+    """
     def register(fn):
       self.resolvers[param] = fn
       return fn
@@ -116,9 +137,9 @@ class Pipeline:
     self.targets[name] = tuple(stages)
 
   def deps(self, name):
-    """Upstream stages of `name`, including the stage that lists its fan-out items."""
+    """Upstream stages of `name`: inputs, hints and the stage listing its fan-out items."""
     stage = self.stages[name]
-    deps = list(stage.inputs)
+    deps = list(stage.inputs) + [h for h in stage.hints if h not in stage.inputs]
     if stage.per:
       source = self.items[stage.per].stage
       if source not in deps:
@@ -127,7 +148,7 @@ class Pipeline:
 
   def validate(self):
     for stage in self.stages.values():
-      for dep in stage.inputs:
+      for dep in (*stage.inputs, *stage.hints):
         if dep not in self.stages:
           raise DeclarationError(f'stage {stage.name!r} needs unknown stage {dep!r}')
       if stage.per and stage.per not in self.items:
@@ -172,8 +193,11 @@ class Pipeline:
     raise DeclarationError(f'unknown target {target!r}; known: {", ".join(known)}')
 
   def code_version(self, name):
-    """sha256 over the stage's own module file plus its declared extra code files."""
+    """sha256 over the stage's own module file plus its declared extra code files, or
+    the stage's explicit `version` string when it declares one."""
     stage = self.stages[name]
+    if stage.version:
+      return f'v:{stage.version}'
     paths = [Path(inspect.getsourcefile(stage.fn))]
     for pattern in stage.code:
       matches = sorted(glob.glob(str(self.root / pattern), recursive=True))
@@ -215,7 +239,7 @@ class Context:
     if stage not in self._inputs:
       raise UndeclaredError(
         f'stage {self.stage.name!r} read input {stage!r}, which it does not declare; '
-        f'declared inputs: {", ".join(self.stage.inputs) or "none"}')
+        f'declared inputs: {", ".join((*self.stage.inputs, *self.stage.hints)) or "none"}')
     path = self._inputs[stage]
     if isinstance(path, dict):
       raise UndeclaredError(f'input {stage!r} is per-item here; use ctx.each({stage!r})')

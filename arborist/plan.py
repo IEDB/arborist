@@ -1,10 +1,12 @@
 """The plan: for every job a target needs, is its output in place, and if not, why.
 
-Every job has a content key = sha256(stage, code version, parameter values,
-fingerprints of declared input files, fan-out item, keys of its inputs,
-force salt). Keys are computed from declarations before anything runs, so the
-plan is exact: a job is "in place" only if an artifact with that exact key is
-recorded in the ledger and still present in the store with the recorded sizes.
+Every job has a key = sha256(stage, code version, parameter values, content of
+declared input files, fan-out item, content of its inputs' outputs, force
+salt). Inputs count by what they contain, not by how they were made, so a
+rebuilt input with identical bytes leaves everything downstream in place
+(early cutoff); a stage whose input still has to be (re)built is shown as
+pending until that input exists. A job is "in place" only if an artifact with
+its exact key is recorded in the ledger and still present with recorded sizes.
 """
 
 import hashlib
@@ -34,6 +36,7 @@ class Job:
   keyed: dict                 # what the key and the ledger record: params, file params by content
   inputs: dict                # stage -> key, or stage -> {item: key} when aggregated
   deps: list = field(default_factory=list)   # (stage, item) pairs this job waits on
+  refs: dict = field(default_factory=dict)   # stage -> where its output is, for inputs and hints
 
   @property
   def id(self):
@@ -74,16 +77,17 @@ def _fingerprint(ledger, value):
 
 
 def resolve_params(pipeline, config, names):
-  """Concrete values for the parameters `names`; 'auto' goes through the pipeline's resolver."""
+  """Concrete values for `names`. A param with a resolver goes through it (it may pick
+  a value for 'auto' or refuse a bad one); 'auto' without a resolver is an error."""
   values = {}
   for name in names:
     if name not in config.params:
       raise PlanError(f'parameter {name!r} is not set in {config.path}')
     value = config.params[name]
-    if value == 'auto':
-      if name not in pipeline.resolvers:
-        raise PlanError(f'parameter {name!r} is "auto" but no resolver is declared for it')
-      value = pipeline.resolvers[name](config)
+    if name in pipeline.resolvers:
+      value = pipeline.resolvers[name](value, config)
+    elif value == 'auto':
+      raise PlanError(f'parameter {name!r} is "auto" but no resolver is declared for it')
     values[name] = value
   return values
 
@@ -110,13 +114,15 @@ def _why(ledger, store, stage, item, code, params, inputs):
   return 'output missing or damaged in the store'
 
 
-def make_plan(pipeline, config, ledger, store, targets, force=(), salt=None, resolved=None):
+def make_plan(pipeline, config, ledger, store, targets, force=(), salt=None, resolved=None, only=None):
   """Plan every job needed for `targets` (stage names).
 
   force: set of stage names, or (stage, item) pairs, to rebuild regardless.
   salt:  mixed into forced jobs' keys (the run id), so a forced rebuild gets a
          new key and everything downstream follows, while resuming the same
          run reuses what it already rebuilt.
+  only:  restrict per-item stages to these items (`run ... --species`); stages
+         that need every item are then left out of the plan, with the reason.
   """
   order = pipeline.order(targets)
   resolved = dict(resolved or {})
@@ -124,11 +130,27 @@ def make_plan(pipeline, config, ledger, store, targets, force=(), salt=None, res
   resolved.update(resolve_params(pipeline, config, needed))
 
   jobs, pending, items = {}, {}, {}
+  files_cache = {}
+
+  def content(key, sub=None):
+    """Key of what an artifact contains (or of one item directory in it): early cutoff.
+    A rebuilt input with the same bytes leaves everything downstream in place."""
+    if key not in files_cache:
+      files_cache[key] = [[f[0], f[2]] for f in json.loads(ledger.artifact(key)['files'])]
+    entries = files_cache[key]
+    if sub:
+      entries = [e for e in entries if e[0].startswith(f'{sub}/')]
+    return make_key({'files': entries})
+
   for name in order:
     stage = pipeline.stages[name]
-    blocked = [d for d in pipeline.deps(name) if d in pending]
+    deps_all = pipeline.deps(name)
+    blocked = [d for d in deps_all if d in pending]
     if blocked:
       pending[name] = f'waits for {blocked[0]}'
+      continue
+    if only and not stage.per and any(pipeline.stages[d].per for d in stage.inputs):
+      pending[name] = 'needs every species; not run with --species'
       continue
 
     if stage.per:
@@ -141,33 +163,65 @@ def make_plan(pipeline, config, ledger, store, targets, force=(), salt=None, res
       for item in item_list:
         if not item or '/' in item or item.startswith('.'):
           raise PlanError(f'{source.stage} produced an invalid {stage.per} id {item!r}')
+      if only:
+        unknown = sorted(set(only) - set(item_list))
+        if unknown:
+          raise PlanError(f'not an active {stage.per}: {", ".join(unknown)}')
+        item_list = [i for i in item_list if i in only]
       items[name] = item_list
     else:
       item_list = [None]
 
+    # Inputs are keyed by content, so every input must exist before this stage can be keyed.
+    unready = []
+    for dep in stage.inputs:
+      dep_items = items.get(dep, [None]) if pipeline.stages[dep].per else [None]
+      if any(jobs[(dep, i)].status != IN_PLACE for i in dep_items):
+        unready.append(dep)
+    if unready:
+      pending[name] = f'waits for {unready[0]} (then decided by its output)'
+      continue
+
     code = pipeline.code_version(name)
     params = {p: resolved[p] for p in stage.params}
     for p in stage.files:
+      if params[p] in ('', None):
+        continue
       path = Path(str(params[p])).expanduser()
       params[p] = str(path if path.is_absolute() else (config.path.parent / path).resolve())
-    keyed = {p: v for p, v in params.items() if p not in stage.files}
-    keyed.update({f'file:{p}': _fingerprint(ledger, params[p]) for p in stage.files})
+    keyed = {p: v for p, v in params.items() if p not in stage.files and p not in stage.secrets}
+    keyed.update({f'file:{p}': _fingerprint(ledger, params[p]) if params[p] not in ('', None) else 'none'
+                  for p in stage.files})
 
     for item in item_list:
-      inputs, deps = {}, []
-      for dep in stage.inputs:
+      inputs, deps, refs = {}, [], {}
+      for dep in deps_all:
+        if dep not in stage.inputs and dep not in stage.hints:
+          deps.append((dep, None))          # the fan-out source: ordering only
+          continue
         dep_stage = pipeline.stages[dep]
         if dep_stage.per and dep_stage.per == stage.per:
-          inputs[dep] = jobs[(dep, item)].key
+          art = jobs[(dep, item)].key
+          refs[dep] = {'key': art, 'item': item}
           deps.append((dep, item))
+          ref_key = content(art) if dep in stage.inputs else None
         elif dep_stage.per:
-          inputs[dep] = {i: jobs[(dep, i)].key for i in items[dep]}
+          refs[dep] = {'many': {i: jobs[(dep, i)].key for i in items[dep]}}
           deps.extend((dep, i) for i in items[dep])
-        else:
-          inputs[dep] = jobs[(dep, None)].key
+          ref_key = {i: content(jobs[(dep, i)].key) for i in items[dep]} if dep in stage.inputs else None
+        elif dep_stage.split and dep_stage.split == stage.per:
+          art = jobs[(dep, None)].key
+          subdir = f'{dep_stage.outputs[0]}/{item}'      # split stages write <first output>/<item>/
+          refs[dep] = {'key': art, 'item': None, 'sub': subdir}
           deps.append((dep, None))
-      if stage.per:
-        deps.append((pipeline.items[stage.per].stage, None))
+          ref_key = content(art, subdir) if dep in stage.inputs else None
+        else:
+          art = jobs[(dep, None)].key
+          refs[dep] = {'key': art, 'item': None}
+          deps.append((dep, None))
+          ref_key = content(art) if dep in stage.inputs else None
+        if dep in stage.inputs:
+          inputs[dep] = ref_key
 
       forced = name in force or (name, item) in force
       key = make_key({
@@ -180,7 +234,7 @@ def make_plan(pipeline, config, ledger, store, targets, force=(), salt=None, res
       else:
         status = BUILD
         reason = 'forced' if forced else _why(ledger, store, name, item, code, keyed, inputs)
-      jobs[(name, item)] = Job(name, item, key, status, reason, code, params, keyed, inputs, deps)
+      jobs[(name, item)] = Job(name, item, key, status, reason, code, params, keyed, inputs, deps, refs)
 
   return Plan(jobs=jobs, order=order, pending=pending, items=items, resolved=resolved)
 

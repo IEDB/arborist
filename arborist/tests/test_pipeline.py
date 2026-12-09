@@ -1,0 +1,154 @@
+"""The real Arborist stages on offline fixtures (tests/build + synthetic taxdump).
+
+Paths that need the network or IEDB MySQL (snapshot listing, table fetch,
+taxdmp/allergen download, UniProt selection) are separate code paths, selected
+by config; they are not exercised here. Assignment needs blastp/mmseqs and
+PEPMatch; vertebrates also need ARC with a compatible Biopython, so the
+assignment checks use the two non-vertebrate fixture species.
+"""
+
+import csv
+import gzip
+import io
+import json
+import shutil
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from arborist.cli import main
+from arborist.pipeline.common import tool
+from arborist.pipeline.inputs import choose_snapshot, normalize_mysql_tsv
+from arborist.plan import PlanError
+
+from real_fixtures import FIXTURES, make_workspace
+
+NON_VERTEBRATES = ('108', '3052236')
+
+
+def _tools_available():
+  try:
+    tool('blastp'), tool('makeblastdb'), tool('mmseqs')
+    import pepmatch  # noqa: F401
+    return True
+  except (FileNotFoundError, ImportError):
+    return False
+
+
+needs_aligners = pytest.mark.skipif(not _tools_available(), reason='needs blastp, mmseqs and pepmatch')
+
+
+@pytest.fixture
+def real(tmp_path, capsys, monkeypatch):
+  monkeypatch.chdir(tmp_path)
+  config = make_workspace(tmp_path)
+  # Selections for the two non-vertebrates only: vertebrates then have no proteome
+  # and are skipped by assign ("Proteome is empty"), exactly as an EMPTY species.
+  species = tmp_path / 'species'
+  for s in NON_VERTEBRATES:
+    shutil.copytree(FIXTURES / 'species' / s, species / s)
+  text = config.read_text().replace(str(FIXTURES / 'species'), str(species))
+  config.write_text(text)
+
+  def cli(*args):
+    capsys.readouterr()
+    code = main(['--config', str(config), *args])
+    out = capsys.readouterr()
+    return code, out.out + out.err
+
+  cli.root = tmp_path
+  cli.home = tmp_path / 'home'
+  return cli
+
+
+def _artifact(home, stage, item='_'):
+  (path,) = (home / 'store' / stage / item).iterdir()
+  return path
+
+
+def test_snapshot_choice():
+  readable = ['iedb_query_20261115', 'iedb_query_20261129']
+  assert choose_snapshot('auto', readable) == 'iedb_query_20261129'
+  assert choose_snapshot('iedb_query_20261115', readable) == 'iedb_query_20261115'
+  with pytest.raises(PlanError, match=r'iedb_query_20261206 is not readable .* Readable: iedb_query_20261115, '
+                                      r'iedb_query_20261129'):
+    choose_snapshot('iedb_query_20261206', readable)
+  with pytest.raises(PlanError, match='can read no'):
+    choose_snapshot('auto', [])
+
+
+def test_mysql_tsv_normalization_matches_update_cache():
+  raw = io.StringIO('id\tname\tnote\r\n1\tNULL\tNULLABLE\r\n2\tsay "hi"\tx\n')
+  out = io.StringIO()
+  normalize_mysql_tsv(raw, out)
+  assert out.getvalue() == 'id\tname\tnote\n1\t\tABLE\n2\t"say ""hi"""\tx\n'
+
+
+def test_dump_mode_needs_a_named_snapshot(real):
+  code, out = real('--set', 'iedb.snapshot="auto"', 'run', 'iedb', '--check')
+  assert code == 2 and 'must name the snapshot the dump came from' in out
+
+
+def test_organism_from_fixtures(real):
+  code, out = real('run', 'organism')
+  assert code == 0, out
+  with open(_artifact(real.home, 'organism') / 'active-species.tsv', newline='') as handle:
+    species = {r['Species ID']: r for r in csv.DictReader(handle, delimiter='\t')}
+  assert {'108', '9593', '9606', '3052236'} <= set(species)
+  assert species['9593']['Active Taxa'] == '9593, 9595'
+  assert species['3052236']['Active Taxa'] == '2847087'
+  counts = (_artifact(real.home, 'iedb_tables') / 'peptide-count.tsv').read_text().splitlines()
+  assert counts[0] == 'Organism ID\tCount' and '9606\t233' in counts
+  db = sqlite3.connect(_artifact(real.home, 'organism') / 'organism.db')
+  assert db.execute("SELECT COUNT(*) FROM organism_tree").fetchone()[0] > 0
+
+
+@needs_aligners
+def test_assignments_match_the_expected_fixtures(real):
+  import polars as pl
+  code, out = real('run', 'assign', *sum((['--species', s] for s in NON_VERTEBRATES), []))
+  assert code == 0, out
+  for s in NON_VERTEBRATES:
+    generated = pl.read_csv(_artifact(real.home, 'assign', s) / 'result' / 'peptide-assignments.tsv', separator='\t')
+    expected = pl.read_csv(FIXTURES / 'species' / s / 'expected-assignments.tsv', separator='\t')
+    for column in ('Assigned Protein ID', 'Assigned Protein Fragments', 'Assigned Protein Synonyms'):
+      assert dict(generated.select('Epitope Sequence', column).iter_rows()) == \
+             dict(expected.select('Epitope Sequence', column).iter_rows()), (s, column)
+
+
+@needs_aligners
+def test_only_species_whose_slice_changed_are_reassigned(real):
+  species_args = sum((['--species', s] for s in NON_VERTEBRATES), [])
+  assert real('run', 'assign', *species_args)[0] == 0
+  dump = real.root / 'iedb_dump' / 'object.tsv.gz'
+  with gzip.open(dump, 'rt', newline='') as handle:
+    rows = list(csv.reader(handle, delimiter='\t'))
+  header = rows[0]
+  org, seq = header.index('organism2_id'), header.index('mol1_seq')
+  for row in rows[1:]:
+    if row[org] == '108':
+      row[seq] = row[seq][:-1]                 # one peptide of species 108 changes
+  with gzip.open(dump, 'wt', newline='') as handle:
+    csv.writer(handle, delimiter='\t', lineterminator='\n').writerows(rows)
+
+  code, out = real('run', 'assign', '--check', *species_args)
+  assert 'iedb            BUILD      input file changed: iedb.dump' in out
+  assert 'iedb_tables     pending    waits for iedb' in out
+  code, out = real('run', 'assign', *species_args)
+  assert code == 0, out
+  assert 'start   assign [108]' in out and 'assign [3052236]' not in out
+
+
+@needs_aligners
+def test_protein_target_combines_species_in_numeric_order(real):
+  code, out = real('run', 'protein')
+  assert code == 0, out
+  combined = _artifact(real.home, 'combine')
+  lines = (combined / 'all-peptide-assignments.tsv').read_text().splitlines()
+  expected_header = (FIXTURES / 'species' / '108' / 'expected-assignments.tsv').read_text().splitlines()[0]
+  assert lines[0] == expected_header
+  ids = [line.split('\t')[0] for line in lines[1:]]
+  assert ids == sorted(ids, key=int) and set(ids) == set(NON_VERTEBRATES)
+  report = (real.home / 'runs').glob('*/report.html')
+  assert any('GREEN' in p.read_text() for p in report)

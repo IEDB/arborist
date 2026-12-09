@@ -33,8 +33,14 @@ def source(ctx):
 
 
 @PIPELINE.resolver('source.snapshot')
-def newest_snapshot(config):
-  return 'snap_20261129'
+def newest_snapshot(value, config):
+  readable = ['snap_20261115', 'snap_20261129']
+  if value == 'auto':
+    return readable[-1]
+  if value not in readable:
+    from arborist.plan import PlanError
+    raise PlanError(f'snapshot {value} is not readable; readable: {", ".join(readable)}')
+  return value
 
 
 @PIPELINE.stage(inputs=['source'], outputs=['species.txt'])
@@ -79,6 +85,27 @@ def combine(ctx):
   ctx.out('all.tsv').write_text('\n'.join(rows) + '\n')
   total = sum(float(v) for _, _, v in metrics)
   write_metrics(ctx.out('metrics.tsv'), metrics + [(TOTAL, 'proteins', total)])
+
+
+@PIPELINE.stage(inputs=['source'], outputs=['slices'], split='species', secrets=['source.token'])
+def slices(ctx):
+  """One directory per species, like per-species peptide slices."""
+  _control('slices')
+  assert Path(ctx.param('source.token')).name     # a secret is readable, never keyed
+  out = ctx.out('slices')
+  for line in ctx.input('source', 'taxa.tsv').read_text().splitlines()[1:]:
+    species, name = line.split('\t')
+    (out / species).mkdir(parents=True)
+    (out / species / 'name.txt').write_text(name + '\n')
+
+
+@PIPELINE.stage(inputs=['slices'], hints=['organism'], outputs=['label.txt'], per='species')
+def annot(ctx):
+  """Keyed on its own species slice only; reads organism as a hint."""
+  _control('annot', ctx.item)
+  name = ctx.input('slices', 'name.txt').read_text().strip()
+  assert ctx.item in ctx.input('organism', 'species.txt').read_text().split()
+  ctx.out('label.txt').write_text(f'{ctx.item}: {name}\n')
 
 
 @PIPELINE.stage(inputs=['source'], outputs=['x.txt'])

@@ -43,13 +43,14 @@ def cmd_run(home, args):
   kind = 'refresh' if args.uniprot else args.target
   stages = pipeline.expand(args.target)
   if args.check:
-    plan = make_plan(pipeline, home.config, home.ledger, home.store, stages, force=force, salt='check')
+    plan = make_plan(pipeline, home.config, home.ledger, home.store, stages, force=force, salt='check',
+                     only=args.species or None)
     print(format_plan(plan, pipeline, header=f'plan {args.target}  ({home.config.env})  [--check: nothing runs]'))
     for name, value in sorted(plan.resolved.items()):
       print(f'    {name} = {value}')
     return 0
   run_id, failed = start(home, args.target, kind=kind, force=force, tags=args.tag or (),
-                         no_deps=args.no_deps)
+                         no_deps=args.no_deps, only=args.species or None)
   return _summary(home, run_id, failed)
 
 
@@ -60,7 +61,8 @@ def cmd_resume(home, args):
 
 def cmd_rerun(home, args):
   force = {(args.stage, s) for s in args.species} if args.species else {args.stage}
-  run_id, failed = start(home, args.target or args.stage, kind='rerun', force=force, tags=args.tag or ())
+  run_id, failed = start(home, args.target or args.stage, kind='rerun', force=force, tags=args.tag or (),
+                         only=args.species or None)
   return _summary(home, run_id, failed)
 
 
@@ -179,6 +181,7 @@ def parser():
   r.add_argument('--force', action='append', metavar='STAGE', help='rebuild STAGE even if in place')
   r.add_argument('--uniprot', metavar='RELEASE', help='UniProt release (a refresh run)')
   r.add_argument('--tag', action='append', help='extra run tag (e.g. golden)')
+  r.add_argument('--species', action='append', default=[], help='only these species (repeatable)')
   r.set_defaults(fn=cmd_run)
 
   r = sub.add_parser('resume', help='continue a failed or interrupted run')

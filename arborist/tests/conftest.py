@@ -23,6 +23,7 @@ workers = 2
 [source]
 taxa = "taxa.tsv"
 snapshot = "auto"
+token = "/run/secrets/never-read-for-the-key"
 """
 
 TAXA = 'species\tname\n9606\thuman\n10090\tmouse\n1773\tM. tuberculosis\n'

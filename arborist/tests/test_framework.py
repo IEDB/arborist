@@ -14,10 +14,10 @@ from arborist.stage import DeclarationError, Pipeline
 def test_fresh_plan_names_every_job_and_why(ws):
   code, out = ws.cli('run', 'weekly', '--check')
   assert code == 0
-  assert 'source' in out and 'BUILD      never built' in out
-  assert 'organism' in out
-  assert 'proteome' in out and 'pending    species list comes from organism' in out
-  assert 'combine' in out and 'pending' in out
+  assert re.search(r'source +BUILD +never built', out)
+  assert re.search(r'organism +pending +waits for source', out)
+  assert re.search(r'proteome +pending +waits for (source|organism)', out)
+  assert re.search(r'combine +pending', out)
   assert 'source.snapshot = snap_20261129' in out     # 'auto' went through the resolver
   assert ws.executions() == []                          # --check runs nothing
 
@@ -51,31 +51,40 @@ def test_staleness_is_by_content_not_mtime(ws):
   taxa.write_text(taxa.read_text().replace('human', 'Homo sapiens'))
   code, out = ws.cli('run', 'weekly', '--check')
   assert re.search(r'source +BUILD +input file changed: source.taxa', out)
-  assert re.search(r'organism +BUILD +input changed: source', out)
+  assert re.search(r'organism +pending +waits for source \(then decided by its output\)', out)
 
 
 def test_parameter_change_is_named_in_the_plan(ws):
   assert ws.cli('run', 'weekly')[0] == 0
-  code, out = ws.cli('--set', 'source.snapshot="snap_20261213"', 'run', 'weekly', '--check')
+  code, out = ws.cli('--set', 'source.snapshot="snap_20261115"', 'run', 'weekly', '--check')
   assert 'parameter changed: source.snapshot' in out
 
 
-def test_force_rebuilds_the_stage_and_what_depends_on_it(ws):
+def test_force_rebuilds_the_stage_and_identical_output_stops_there(ws):
   assert ws.cli('run', 'weekly')[0] == 0
   ws.reset_executions()
   code, out = ws.cli('run', 'weekly', '--force', 'organism')
   assert code == 0, out
-  executed = ws.executions()
-  assert 'source -' not in executed
-  assert 'organism -' in executed and 'combine -' in executed
-  assert executed.count('proteome 9606') == 0            # proteome does not read organism
-  assert 'assign 9606' in executed                       # assign does
+  assert ws.executions() == ['organism -']                # rebuilt; same bytes, so nothing downstream reruns
+
+
+def test_a_changed_input_rebuilds_only_while_outputs_change(ws):
+  assert ws.cli('run', 'weekly')[0] == 0
+  ws.reset_executions()
+  taxa = ws.root / 'taxa.tsv'
+  taxa.write_text(taxa.read_text().replace('human', 'Homo sapiens'))   # same species, other name
+  code, out = ws.cli('run', 'weekly')
+  assert code == 0, out
+  # source changed; organism and proteome reread it but produce the same bytes,
+  # so assign and combine stay in place.
+  assert sorted(ws.executions()) == sorted(
+    ['source -', 'organism -', 'proteome 9606', 'proteome 10090', 'proteome 1773'])
 
 
 def test_no_deps_refuses_and_names_what_is_missing(ws):
   code, out = ws.cli('run', 'proteome', '--no-deps')
   assert code == 2
-  assert 'organism (never built)' in out and 'source (never built)' in out
+  assert 'source (never built)' in out and 'organism (waits for source' in out
   assert ws.executions() == []
 
 
@@ -188,3 +197,38 @@ def test_declaration_errors_are_caught_at_load(tmp_path):
     pass
   with pytest.raises(DeclarationError, match='dependency cycle'):
     q.validate()
+
+
+def test_split_stage_rebuilds_only_items_whose_slice_changed(ws):
+  assert ws.cli('run', 'annot')[0] == 0
+  assert sorted(ws.executions()) == sorted(
+    ['source -', 'organism -', 'slices -', 'annot 9606', 'annot 10090', 'annot 1773'])
+  ws.reset_executions()
+  taxa = ws.root / 'taxa.tsv'
+  taxa.write_text(taxa.read_text().replace('mouse', 'Mus musculus'))
+  code, out = ws.cli('run', 'annot')
+  assert code == 0, out
+  executed = ws.executions()
+  assert 'slices -' in executed and 'organism -' in executed
+  assert [e for e in executed if e.startswith('annot')] == ['annot 10090']   # only the changed slice
+
+
+def test_hints_are_readable_but_never_keyed(ws):
+  assert ws.cli('run', 'annot')[0] == 0
+  ws.reset_executions()
+  code, out = ws.cli('run', 'annot', '--force', 'organism')    # organism is only a hint of annot
+  assert code == 0, out
+  assert not [e for e in ws.executions() if e.startswith('annot')]
+
+
+def test_secret_params_never_change_keys(ws):
+  assert ws.cli('run', 'annot')[0] == 0
+  code, out = ws.cli('--set', 'source.token="/elsewhere/token"', 'run', 'annot', '--check')
+  assert 'BUILD' not in out
+
+
+def test_resolver_refuses_an_unreadable_value_before_anything_runs(ws):
+  code, out = ws.cli('--set', 'source.snapshot="snap_20261206"', 'run', 'weekly')
+  assert code == 2
+  assert 'snapshot snap_20261206 is not readable; readable: snap_20261115, snap_20261129' in out
+  assert ws.executions() == [] and not (ws.home / 'runs').exists() or not any((ws.home / 'runs').iterdir())

@@ -1,0 +1,29 @@
+# Example deployment config for the arborist CLI (copy to dev.toml / prod.toml).
+# Every value a stage uses is here; stages never read environment variables.
+
+[arborist]
+env = "dev"                       # dev | prod | test: shown in every report subject
+home = "/mnt/data/arborist-runs"  # store/, runs/, state.db, dashboard/ (one filesystem)
+memory_gb = 24                    # scheduler budget for concurrent jobs (the hard cap is the system unit)
+workers = 4                       # concurrent jobs
+
+[iedb]
+snapshot = "auto"                 # newest iedb_query_YYYYMMDD readable by the user, or a name (checked at plan time)
+host = "web02.internal.iedb.org"
+port = 3306
+user = "iedb_query"
+password_file = "/mnt/data/arborist/.iedb_query"   # secret: read by the stage, never part of a key or a log
+dump = ""                         # a directory with the six *.tsv.gz tables replays a saved snapshot offline
+
+[taxdmp]
+version = "2026-08-01"
+file = ""                         # local taxdmp zip instead of the NCBI download
+
+[allergens]
+file = ""                         # local allergens.csv instead of allergen.org
+
+[uniprot]
+release = "auto"                  # or e.g. "2026_04"; a new release reselects proteomes
+
+[proteome]
+source = "uniprot"                # or a directory to import selections from, e.g. "/mnt/data/arborist/build/species"
