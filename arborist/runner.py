@@ -1,0 +1,318 @@
+"""Execute a plan: one child process per job, bounded by workers and a memory budget.
+
+Each job runs as `python -m arborist.job` in its own process, writing into a
+private temp directory; on success the output is committed to the store under
+its key and recorded in the ledger. Peak RSS comes from the kernel (wait4).
+Resume needs no special logic: re-planning the same run finds every finished
+key in place and only the rest is built.
+"""
+
+import fcntl
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from datetime import date
+from pathlib import Path
+
+from .ledger import Ledger, now
+from .plan import BUILD, IN_PLACE, PlanError, format_plan, make_plan
+from .stage import load_pipeline
+from .store import Store, remove_tree
+
+
+class RunError(Exception):
+  pass
+
+
+class Home:
+  """Everything that lives under config.home."""
+
+  def __init__(self, config):
+    self.config = config
+    self.root = config.home
+    self.root.mkdir(parents=True, exist_ok=True)
+    self.runs = self.root / 'runs'
+    self.runs.mkdir(exist_ok=True)
+    self.store = Store(self.root)
+    self.ledger = Ledger(self.root)
+    self.pipeline = load_pipeline(config.pipeline, config.pipeline_path)
+
+  @contextmanager
+  def lock(self):
+    handle = open(self.root / 'run.lock', 'a+')
+    try:
+      fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+      running = self.ledger.latest_run(['running'])
+      raise RunError(f'another run holds {self.root}/run.lock'
+                     + (f' ({running["id"]}, pid {running["pid"]})' if running else ''))
+    try:
+      yield
+    finally:
+      fcntl.flock(handle, fcntl.LOCK_UN)
+      handle.close()
+
+  def new_run_id(self, kind):
+    stem = f'{date.today().isoformat()}.{kind}'
+    n = 1
+    while (self.runs / f'{stem}.{n}').exists():
+      n += 1
+    return f'{stem}.{n}'
+
+
+def _git_sha(root):
+  try:
+    out = subprocess.run(['git', '-C', str(root), 'rev-parse', '--short', 'HEAD'],
+                         capture_output=True, text=True, timeout=10)
+    return out.stdout.strip() or None
+  except OSError:
+    return None
+
+
+def _log_tail(path, lines=20):
+  try:
+    return '\n'.join(Path(path).read_text(errors='replace').splitlines()[-lines:])
+  except OSError:
+    return ''
+
+
+class Run:
+  def __init__(self, home, run_id, manifest, out=print):
+    self.home = home
+    self.id = run_id
+    self.manifest = manifest
+    self.dir = home.runs / run_id
+    self.out = out
+    self.force = {tuple(f) if isinstance(f, list) else f for f in manifest['force']}
+
+  def plan(self):
+    return make_plan(self.home.pipeline, self.home.config, self.home.ledger, self.home.store,
+                     self.manifest['stages'], force=self.force, salt=self.manifest['salt'],
+                     resolved=self.manifest['resolved'])
+
+  def _record(self, job, **fields):
+    """Update the job row; final states are also appended to runs/<id>/jobs.jsonl (ledger rebuild)."""
+    self.home.ledger.set_job(self.id, job.stage, job.item, key=job.key, **fields)
+    if fields.get('status') in ('built', 'reused', 'failed'):
+      row = dict(self.home.ledger.one('SELECT * FROM jobs WHERE run_id=? AND stage=? AND item=?',
+                                      self.id, job.stage, job.item or ''))
+      row['item'] = job.item
+      if fields['status'] == 'built':
+        row.update(code=job.code, params=job.keyed, inputs=job.inputs)
+      with open(self.dir / 'jobs.jsonl', 'a') as handle:
+        handle.write(json.dumps(row) + '\n')
+
+  def _load_metrics(self, job):
+    if self.home.pipeline.stages[job.stage].metrics:
+      from .metrics import load_metrics_file
+      path = self.home.store.path(job.stage, job.item, job.key) / 'metrics.tsv'
+      load_metrics_file(self.home.ledger, self.id, path)
+
+  def _spec(self, job, tmp):
+    pipeline, store = self.home.pipeline, self.home.store
+    inputs = {}
+    for dep, key in job.inputs.items():
+      if isinstance(key, dict):
+        inputs[dep] = {item: str(store.path(dep, item, k)) for item, k in key.items()}
+      else:
+        item = job.item if pipeline.stages[dep].per else None
+        inputs[dep] = str(store.path(dep, item, key))
+    return {
+      'pipeline': self.home.config.pipeline,
+      'pipeline_path': list(self.home.config.pipeline_path),
+      'stage': job.stage, 'item': job.item, 'out_dir': str(tmp),
+      'inputs': inputs, 'params': job.params, 'threads': pipeline.stages[job.stage].threads,
+    }
+
+  def _launch(self, job):
+    tmp = self.home.store.new_tmp()
+    spec_path = tmp.parent / f'{tmp.name}.json'
+    spec_path.write_text(json.dumps(self._spec(job, tmp)))
+    log = self.dir / 'log' / job.stage / f'{job.item or job.stage}.log'
+    log.parent.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ)
+    env['PYTHONPATH'] = os.pathsep.join(
+      [str(Path(__file__).resolve().parents[1]), *self.home.config.pipeline_path,
+       env.get('PYTHONPATH', '')]).strip(os.pathsep)
+    with open(log, 'w') as handle:
+      proc = subprocess.Popen([sys.executable, '-m', 'arborist.job', str(spec_path)],
+                              stdout=handle, stderr=subprocess.STDOUT, env=env,
+                              start_new_session=True)
+    started = time.monotonic()
+    self._record(job, status='running', reason=job.reason, started=now(), log=str(log),
+                 mem_gb=self.home.pipeline.stages[job.stage].mem_gb)
+    return {'job': job, 'proc': proc, 'tmp': tmp, 'spec': spec_path, 'log': log, 't0': started}
+
+  def _finish(self, task, status, rusage):
+    job = task['job']
+    seconds = round(time.monotonic() - task['t0'], 3)
+    peak = rusage.ru_maxrss if rusage else None
+    task['spec'].unlink(missing_ok=True)
+    if status == 0:
+      files = self.home.store.commit(task['tmp'], job.stage, job.item, job.key)
+      self.home.ledger.add_artifact(job.key, job.stage, job.item, files, job.code, job.keyed,
+                                    job.inputs, self.id)
+      self._load_metrics(job)
+      self._record(job, status='built', ended=now(), seconds=seconds, peak_rss_kb=peak)
+      return True
+    remove_tree(task['tmp'])
+    error = _log_tail(task['log'])
+    self._record(job, status='failed', ended=now(), seconds=seconds, peak_rss_kb=peak,
+                 error=error or f'exit status {status}')
+    return False
+
+  def execute(self):
+    pipeline, config = self.home.pipeline, self.home.config
+    plan = self.plan()
+    state = {}
+
+    def absorb(plan):
+      for job in plan.jobs.values():
+        if job.id in state:
+          continue
+        if job.status == IN_PLACE:
+          state[job.id] = 'done'
+          row = self.home.ledger.one('SELECT status FROM jobs WHERE run_id=? AND stage=? AND item=?',
+                                     self.id, job.stage, job.item or '')
+          if row is None or row['status'] != 'built':
+            self._record(job, status='reused', reason='in place', ended=now())
+            self._load_metrics(job)
+        else:
+          state[job.id] = 'todo'
+
+    absorb(plan)
+    running, failed = {}, []
+    budget = config.memory_gb
+
+    def stop_children(sig):
+      for task in running.values():
+        try:
+          os.killpg(task['proc'].pid, sig)
+        except ProcessLookupError:
+          pass
+
+    try:
+      while True:
+        if not failed:
+          ready = [j for j in plan.jobs.values()
+                   if state[j.id] == 'todo' and all(state.get(d) == 'done' for d in j.deps)]
+          for job in ready:
+            in_use = sum(pipeline.stages[t['job'].stage].mem_gb for t in running.values())
+            need = pipeline.stages[job.stage].mem_gb
+            if len(running) >= config.workers or (running and in_use + need > budget):
+              break
+            task = self._launch(job)
+            running[task['proc'].pid] = task
+            state[job.id] = 'running'
+            label = job.stage + (f' [{job.item}]' if job.item else '')
+            self.out(f'  start   {label}  ({job.reason})')
+
+        if not running:
+          if failed or not plan.pending:
+            break
+          plan = self.plan()          # a fan-out source finished: its items are known now
+          before = len(state)
+          absorb(plan)
+          if len(state) == before and not any(s == 'todo' for s in state.values()):
+            break
+          continue
+
+        finished = False
+        for pid, task in list(running.items()):
+          got, status, rusage = os.wait4(pid, os.WNOHANG)
+          if got == 0:
+            continue
+          finished = True
+          del running[pid]
+          code = os.waitstatus_to_exitcode(status)
+          job = task['job']
+          label = job.stage + (f' [{job.item}]' if job.item else '')
+          if self._finish(task, code, rusage):
+            state[job.id] = 'done'
+            self.out(f'  done    {label}')
+          else:
+            state[job.id] = 'failed'
+            failed.append(job)
+            self.out(f'  FAILED  {label}  (exit {code}; log {task["log"]})')
+        if not finished:
+          time.sleep(0.05)
+    except KeyboardInterrupt:
+      stop_children(signal.SIGTERM)
+      for task in running.values():
+        task['proc'].wait()
+        self._finish(task, -15, None)
+      raise
+    return failed
+
+
+def start(home, target, kind=None, force=(), tags=(), out=print, no_deps=False):
+  """Plan and execute a new run of `target`; returns (run_id, failed_jobs)."""
+  pipeline, config = home.pipeline, home.config
+  stages = pipeline.expand(target)
+  kind = kind or target
+  with home.lock():
+    home.store.clear_tmp()
+    run_id = home.new_run_id(kind)
+    probe = make_plan(pipeline, config, home.ledger, home.store, stages, force=set(force), salt=run_id)
+    if no_deps:
+      upstream = [j for j in probe.to_build() if j.stage not in stages]
+      if upstream:
+        names = sorted({j.stage for j in upstream})
+        raise PlanError('not in place, and --no-deps forbids building it: '
+                        + ', '.join(f'{n} ({next(j.reason for j in upstream if j.stage == n)})' for n in names)
+                        + f'\nrun: arborist run {names[0]}')
+    manifest = {
+      'id': run_id, 'env': config.env, 'kind': kind, 'target': target, 'stages': stages,
+      'force': [list(f) if isinstance(f, tuple) else f for f in force], 'salt': run_id,
+      'resolved': probe.resolved, 'config': str(config.path),
+      'code': _git_sha(pipeline.root), 'host': socket.gethostname(), 'started': now(),
+      'tags': sorted({config.env, kind, *tags}),
+    }
+    run_dir = home.runs / run_id
+    (run_dir / 'log').mkdir(parents=True)
+    (run_dir / 'manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True))
+    home.ledger.add_run(run_id, config.env, kind, stages, manifest, os.getpid(), manifest['tags'])
+    out(format_plan(probe, pipeline, header=f'run {run_id}  ({config.env})'))
+    return run_id, _execute(home, run_id, manifest, out)
+
+
+def resume(home, run_id=None, out=print):
+  row = home.ledger.run(run_id) if run_id else home.ledger.latest_run(['failed', 'interrupted'])
+  if row is None:
+    raise RunError(f'no run {run_id!r}' if run_id else 'no failed or interrupted run to resume')
+  if row['status'] == 'done':
+    raise RunError(f'run {row["id"]} finished; nothing to resume')
+  manifest = json.loads(row['manifest'])
+  with home.lock():
+    home.store.clear_tmp()
+    home.ledger.set_run(row['id'], 'running', pid=os.getpid(), ended=False)
+    out(f'resume {row["id"]}')
+    return row['id'], _execute(home, row['id'], manifest, out)
+
+
+def _finish_run(home, run_id, status):
+  home.ledger.set_run(run_id, status)
+  result = {'status': status, 'ended': home.ledger.run(run_id)['ended']}
+  (home.runs / run_id / 'result.json').write_text(json.dumps(result, indent=2))
+
+
+def _execute(home, run_id, manifest, out):
+  run = Run(home, run_id, manifest, out)
+  try:
+    failed = run.execute()
+  except KeyboardInterrupt:
+    _finish_run(home, run_id, 'interrupted')
+    out(f'interrupted. resume with: arborist resume {run_id}')
+    raise
+  _finish_run(home, run_id, 'failed' if failed else 'done')
+  try:
+    from .report import write_report
+    write_report(home, run_id)
+  except Exception as error:          # a broken report must never hide the run's own result
+    out(f'warning: report not written: {error}')
+  return failed

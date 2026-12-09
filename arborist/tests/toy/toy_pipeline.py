@@ -1,0 +1,91 @@
+"""A small pipeline with the same shape as Arborist, for framework tests.
+
+source (file param) -> organism (species list) -> proteome [per species]
+  -> assign [per species] -> combine (metrics) ; plus `sneaky`, which reads an
+undeclared input on purpose.
+
+Test-only hooks live in the directory named by $TOY_CONTROL (real stages never
+read the environment): every executed job appends a line to executions.log,
+and a file `fail-<stage>-<item>` makes that job write a partial output and fail.
+"""
+
+import os
+from pathlib import Path
+
+from arborist.metrics import TOTAL, write_metrics
+from arborist.stage import Pipeline
+
+PIPELINE = Pipeline(root=Path(__file__).parent)
+
+
+def _control(stage, item=None):
+  control = Path(os.environ['TOY_CONTROL'])
+  with open(control / 'executions.log', 'a') as handle:
+    handle.write(f'{stage} {item or "-"}\n')
+  return (control / f'fail-{stage}-{item or "-"}').exists()
+
+
+@PIPELINE.stage(outputs=['taxa.tsv'], files=['source.taxa'], params=['source.snapshot'])
+def source(ctx):
+  """Pin the input snapshot."""
+  _control('source')
+  ctx.out('taxa.tsv').write_text(Path(ctx.param('source.taxa')).read_text())
+
+
+@PIPELINE.resolver('source.snapshot')
+def newest_snapshot(config):
+  return 'snap_20261129'
+
+
+@PIPELINE.stage(inputs=['source'], outputs=['species.txt'])
+def organism(ctx):
+  """Active species from the snapshot."""
+  _control('organism')
+  ids = [line.split('\t')[0] for line in ctx.input('source', 'taxa.tsv').read_text().splitlines()[1:]]
+  ctx.out('species.txt').write_text('\n'.join(ids) + '\n')
+
+
+@PIPELINE.fan_out('species', stage='organism')
+def species_ids(path):
+  return (path / 'species.txt').read_text().split()
+
+
+@PIPELINE.stage(inputs=['source'], outputs=['proteome.fasta'], per='species', mem_gb=1)
+def proteome(ctx):
+  """Pick a proteome per species."""
+  if _control('proteome', ctx.item):
+    ctx.out('proteome.fasta').write_text('>partial')
+    raise RuntimeError(f'UniProt said no for {ctx.item}')
+  ctx.out('proteome.fasta').write_text(f'>P{ctx.item}\nMKV{ctx.item}\n')
+
+
+@PIPELINE.stage(inputs=['proteome', 'organism'], outputs=['assignments.tsv'], per='species', mem_gb=1)
+def assign(ctx):
+  """Assign peptides for one species."""
+  _control('assign', ctx.item)
+  fasta = ctx.input('proteome', 'proteome.fasta').read_text()
+  ctx.out('assignments.tsv').write_text(f'species\tproteins\n{ctx.item}\t{fasta.count(">")}\n')
+
+
+@PIPELINE.stage(inputs=['assign'], outputs=['all.tsv', 'metrics.tsv'], metrics=True)
+def combine(ctx):
+  """Combine species and emit metrics."""
+  _control('combine')
+  rows, metrics = ['species\tproteins'], []
+  for item, path in sorted(ctx.each('assign').items()):
+    value = (path / 'assignments.tsv').read_text().splitlines()[1].split('\t')[1]
+    rows.append(f'{item}\t{value}')
+    metrics.append((item, 'proteins', value))
+  ctx.out('all.tsv').write_text('\n'.join(rows) + '\n')
+  total = sum(float(v) for _, _, v in metrics)
+  write_metrics(ctx.out('metrics.tsv'), metrics + [(TOTAL, 'proteins', total)])
+
+
+@PIPELINE.stage(inputs=['source'], outputs=['x.txt'])
+def sneaky(ctx):
+  """Reads organism without declaring it."""
+  ctx.input('organism')
+  ctx.out('x.txt').write_text('never')
+
+
+PIPELINE.target('weekly', ['combine'])

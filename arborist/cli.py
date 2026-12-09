@@ -1,0 +1,227 @@
+"""arborist: the one command for running, watching and publishing Arborist builds.
+
+  arborist run weekly                 plan, then build what is not in place
+  arborist run organism --check       show the plan only
+  arborist run protein --no-deps      refuse to build anything upstream of protein
+  arborist run weekly --force organism
+  arborist run refresh --uniprot 2026_05
+  arborist resume [RUN]               continue a failed or interrupted run
+  arborist rerun assign --species 9606
+  arborist status                     what is running / last run / what is published
+  arborist runs                       recent runs
+  arborist report [RUN]               the run report (text; --html for the file path)
+  arborist publish RUN --to dev       gate must be green, or --approve
+  arborist rollback dev
+  arborist ledger rebuild             rebuild state.db from the store and runs/
+"""
+
+import argparse
+import json
+import os
+import sys
+
+from .config import ConfigError, load
+from .ledger import rebuild
+from .plan import PlanError, format_plan, make_plan
+from .runner import Home, RunError, resume, start
+from .stage import DeclarationError
+
+
+def _alive(pid):
+  try:
+    os.kill(pid, 0)
+    return True
+  except (ProcessLookupError, TypeError):
+    return False
+  except PermissionError:
+    return True
+
+
+def cmd_run(home, args):
+  pipeline = home.pipeline
+  force = set(args.force or [])
+  kind = 'refresh' if args.uniprot else args.target
+  stages = pipeline.expand(args.target)
+  if args.check:
+    plan = make_plan(pipeline, home.config, home.ledger, home.store, stages, force=force, salt='check')
+    print(format_plan(plan, pipeline, header=f'plan {args.target}  ({home.config.env})  [--check: nothing runs]'))
+    for name, value in sorted(plan.resolved.items()):
+      print(f'    {name} = {value}')
+    return 0
+  run_id, failed = start(home, args.target, kind=kind, force=force, tags=args.tag or (),
+                         no_deps=args.no_deps)
+  return _summary(home, run_id, failed)
+
+
+def cmd_resume(home, args):
+  run_id, failed = resume(home, args.run)
+  return _summary(home, run_id, failed)
+
+
+def cmd_rerun(home, args):
+  force = {(args.stage, s) for s in args.species} if args.species else {args.stage}
+  run_id, failed = start(home, args.target or args.stage, kind='rerun', force=force, tags=args.tag or ())
+  return _summary(home, run_id, failed)
+
+
+def _summary(home, run_id, failed):
+  if failed:
+    job = failed[0]
+    label = job.stage + (f' [{job.item}]' if job.item else '')
+    row = home.ledger.one('SELECT * FROM jobs WHERE run_id=? AND stage=? AND item=?',
+                          run_id, job.stage, job.item or '')
+    print(f'\nFAILED  {run_id}  {label}')
+    if row and row['error']:
+      print('  ' + row['error'].strip().replace('\n', '\n  '))
+    if row and row['log']:
+      print(f'  log   {row["log"]}')
+    print(f'  next  arborist resume {run_id}')
+    if job.item:
+      print(f'        arborist rerun {job.stage} --species {job.item}')
+    return 1
+  print(f'\ndone  {run_id}')
+  report = home.runs / run_id / 'report.html'
+  if report.exists():
+    print(f'report  {report}')
+  return 0
+
+
+def cmd_status(home, args):
+  ledger = home.ledger
+  run = ledger.latest_run()
+  if run is None:
+    print('no runs yet')
+  else:
+    status = run['status']
+    if status == 'running' and not _alive(run['pid']):
+      status = 'stale (process gone; arborist resume)'
+    print(f'{status.upper():<9}{run["id"]}  {run["env"]}  started {run["started"]}'
+          + (f'  ended {run["ended"]}' if run['ended'] else ''))
+    stages = json.loads(run['manifest'])['stages']
+    order = home.pipeline.order(stages)
+    rows = ledger.q('SELECT stage, status, COUNT(*) n, SUM(seconds) s, MAX(peak_rss_kb) rss '
+                    'FROM jobs WHERE run_id=? GROUP BY stage, status', run['id'])
+    by_stage = {}
+    for r in rows:
+      by_stage.setdefault(r['stage'], {})[r['status']] = r
+    for name in order:
+      counts = by_stage.get(name, {})
+      if not counts:
+        print(f'  ·  {name}')
+        continue
+      total = sum(r['n'] for r in counts.values())
+      mark = '✗' if 'failed' in counts else '▶' if 'running' in counts else '✓'
+      parts = [f'{st} {r["n"]}' for st, r in sorted(counts.items())]
+      rss = max((r['rss'] or 0) for r in counts.values())
+      secs = sum((r['s'] or 0) for r in counts.values())
+      print(f'  {mark}  {name:<16} {total:>5} jobs  {", ".join(parts)}'
+            + (f'  {secs:.1f}s' if secs else '') + (f'  peak {rss / 1024:.0f} MiB' if rss else ''))
+  pubs = ledger.published()
+  if pubs:
+    print('published  ' + '   '.join(f'{p["env"]}/{p["slot"]}: {p["run_id"]}' for p in pubs))
+  return 0
+
+
+def cmd_runs(home, args):
+  for r in home.ledger.q('SELECT * FROM runs ORDER BY started DESC, id DESC LIMIT ?', args.limit):
+    tags = ','.join(home.ledger.tags(r['id']))
+    print(f'{r["id"]:<32} {r["status"]:<12} {r["started"]}  [{tags}]')
+  return 0
+
+
+def cmd_report(home, args):
+  from .report import text_report, write_report
+  run = home.ledger.run(args.run) if args.run else home.ledger.latest_run()
+  if run is None:
+    raise RunError('no such run')
+  path = write_report(home, run['id'])
+  print(text_report(home, run['id']))
+  print(f'\nreport  {path}')
+  return 0
+
+
+def cmd_publish(home, args):
+  from .publish import publish
+  publish(home, args.run, args.to, approve=args.approve)
+  return 0
+
+
+def cmd_rollback(home, args):
+  from .publish import rollback
+  rollback(home, args.env)
+  return 0
+
+
+def cmd_ledger(home, args):
+  counts = rebuild(home.ledger, home.store, home.runs)
+  print('ledger rebuilt: ' + ', '.join(f'{k} {v}' for k, v in counts.items()))
+  return 0
+
+
+def parser():
+  p = argparse.ArgumentParser(prog='arborist', description=__doc__,
+                              formatter_class=argparse.RawDescriptionHelpFormatter)
+  p.add_argument('--config', default='arborist.toml', help='TOML config (default ./arborist.toml)')
+  p.add_argument('--set', action='append', default=[], metavar='KEY=VALUE',
+                 help='override a config parameter for this command')
+  sub = p.add_subparsers(dest='command', required=True)
+
+  r = sub.add_parser('run', help='plan and build a target')
+  r.add_argument('target')
+  r.add_argument('--check', action='store_true', help='print the plan; run nothing')
+  r.add_argument('--no-deps', action='store_true', help='fail if anything upstream is not in place')
+  r.add_argument('--force', action='append', metavar='STAGE', help='rebuild STAGE even if in place')
+  r.add_argument('--uniprot', metavar='RELEASE', help='UniProt release (a refresh run)')
+  r.add_argument('--tag', action='append', help='extra run tag (e.g. golden)')
+  r.set_defaults(fn=cmd_run)
+
+  r = sub.add_parser('resume', help='continue a failed or interrupted run')
+  r.add_argument('run', nargs='?')
+  r.set_defaults(fn=cmd_resume)
+
+  r = sub.add_parser('rerun', help='rebuild one stage (optionally for some species)')
+  r.add_argument('stage')
+  r.add_argument('--species', action='append', default=[])
+  r.add_argument('--target', help='also rebuild what depends on it up to TARGET')
+  r.add_argument('--tag', action='append')
+  r.set_defaults(fn=cmd_rerun)
+
+  sub.add_parser('status', help='current or last run, and what is published').set_defaults(fn=cmd_status)
+
+  r = sub.add_parser('runs', help='list recent runs')
+  r.add_argument('--limit', type=int, default=20)
+  r.set_defaults(fn=cmd_runs)
+
+  r = sub.add_parser('report', help='write and print the run report')
+  r.add_argument('run', nargs='?')
+  r.set_defaults(fn=cmd_report)
+
+  r = sub.add_parser('publish', help='publish a finished run')
+  r.add_argument('run')
+  r.add_argument('--to', required=True, choices=['dev', 'prod', 'test'])
+  r.add_argument('--approve', action='store_true', help='publish although the gate is not green')
+  r.set_defaults(fn=cmd_publish)
+
+  r = sub.add_parser('rollback', help='point published/latest back to previous')
+  r.add_argument('env', choices=['dev', 'prod', 'test'])
+  r.set_defaults(fn=cmd_rollback)
+
+  r = sub.add_parser('ledger', help='ledger maintenance')
+  r.add_argument('action', choices=['rebuild'])
+  r.set_defaults(fn=cmd_ledger)
+  return p
+
+
+def main(argv=None):
+  args = parser().parse_args(argv)
+  overrides = list(args.set)
+  if getattr(args, 'uniprot', None):
+    overrides.append(f'uniprot.release={args.uniprot}')
+  try:
+    home = Home(load(args.config, overrides))
+    return args.fn(home, args)
+  except (ConfigError, DeclarationError, PlanError, RunError) as error:
+    print(f'arborist: {error}', file=sys.stderr)
+    return 2
+  except KeyboardInterrupt:
+    return 130
