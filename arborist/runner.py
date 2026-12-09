@@ -321,8 +321,8 @@ def run_gate(home, run_id):
     if base_schema != schema:
       baseline = None
   level, findings = gate_fn(current, baseline, home.config)
-  if level not in ('GREEN', 'YELLOW', 'RED'):
-    raise RunError(f'gate returned level {level!r}; expected GREEN, YELLOW or RED')
+  if level not in ('GREEN', 'YELLOW', 'ORANGE', 'RED'):
+    raise RunError(f'gate returned level {level!r}; expected GREEN, YELLOW, ORANGE or RED')
   ledger.set_gate(run_id, baseline_id if baseline is not None else None, level, list(findings))
   return level
 
@@ -342,9 +342,11 @@ def _execute(home, run_id, manifest, out):
       if level:
         out(f'gate    {level}')
     from .dashboard import write_dashboard
+    from .notify import send_run_mail
     from .report import write_report
     write_report(home, run_id)
     write_dashboard(home)
+    send_run_mail(home, run_id, out)
   except Exception as error:
-    out(f'warning: gate/report not completed: {error}')
+    out(f'warning: gate/report/mail not completed: {error}')
   return failed

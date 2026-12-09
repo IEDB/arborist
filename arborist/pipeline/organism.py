@@ -11,7 +11,7 @@ import shutil
 import sqlite3
 
 from . import PIPELINE
-from .common import SRC, python, sort_tsv, tool, run
+from .common import SRC, ldtab, python, sort_tsv, tool, run
 
 ORGANISM_CODE = ['src/organism/*.py', 'src/organism/organism_core.tsv', 'src/organism/predicates.ttl',
                  'src/arborist/prefix.tsv']
@@ -71,10 +71,10 @@ def organism_owl(ctx):
   """organism-tree.owl and subspecies-tree.owl (ldtab export + ROBOT, as the Makefile)."""
   work = ctx.scratch()
   db = work / 'organism.db'
-  shutil.copyfile(ctx.input('organism', 'organism.db'), db)
+  db.symlink_to(ctx.input('organism', 'organism.db'))      # read-only use; no copy of a large file
   for name in ('organism', 'subspecies'):
     ttl = work / f'{name}-tree.ttl'
-    run([tool('ldtab'), 'export', db, '--table', f'{name}_tree', ttl])
+    ldtab('export', db, '--table', f'{name}_tree', ttl, cwd=work)
     run([tool('robot'), 'merge', '--input', ttl, '--input', SRC / 'organism' / 'predicates.ttl',
          'annotate', '--ontology-iri', f'https://ontology.iedb.org/ontology/{name}-tree.owl',
          '--output', ctx.out(f'{name}-tree.owl')])

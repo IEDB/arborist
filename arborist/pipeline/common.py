@@ -35,6 +35,16 @@ def tool(name):
   return found
 
 
+def ldtab(*args, cwd):
+  """Run ldtab from `cwd` with paths relative to it: ldtab joins an absolute
+  database path onto the working directory (the Makefile only ever passed
+  relative paths)."""
+  cwd = Path(cwd)
+  rel = [str(Path(a).relative_to(cwd)) if isinstance(a, Path) and Path(a).is_relative_to(cwd) else a
+         for a in args]
+  run([tool('ldtab'), *rel], cwd=cwd)
+
+
 def gunzip_to(src, dest):
   with gzip.open(src, 'rb') as fin, open(dest, 'wb') as fout:
     shutil.copyfileobj(fin, fout)

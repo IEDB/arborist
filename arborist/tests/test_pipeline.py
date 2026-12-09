@@ -39,17 +39,21 @@ def _tools_available():
 needs_aligners = pytest.mark.skipif(not _tools_available(), reason='needs blastp, mmseqs and pepmatch')
 
 
+def _java_available():
+  try:
+    tool('robot'), tool('ldtab'), tool('java')
+    return True
+  except FileNotFoundError:
+    return False
+
+
+needs_java = pytest.mark.skipif(not _java_available(), reason='needs java, robot and ldtab')
+
+
 @pytest.fixture
 def real(tmp_path, capsys, monkeypatch):
   monkeypatch.chdir(tmp_path)
   config = make_workspace(tmp_path)
-  # Selections for the two non-vertebrates only: vertebrates then have no proteome
-  # and are skipped by assign ("Proteome is empty"), exactly as an EMPTY species.
-  species = tmp_path / 'species'
-  for s in NON_VERTEBRATES:
-    shutil.copytree(FIXTURES / 'species' / s, species / s)
-  text = config.read_text().replace(str(FIXTURES / 'species'), str(species))
-  config.write_text(text)
 
   def cli(*args):
     capsys.readouterr()
@@ -152,3 +156,32 @@ def test_protein_target_combines_species_in_numeric_order(real):
   assert ids == sorted(ids, key=int) and set(ids) == set(NON_VERTEBRATES)
   report = (real.home / 'runs').glob('*/report.html')
   assert any('GREEN' in p.read_text() for p in report)
+
+
+@needs_aligners
+@needs_java
+def test_weekly_end_to_end_then_publish(real):
+  code, out = real('run', 'weekly')
+  assert code == 0, out
+  assert 'gate    GREEN' in out
+  export = _artifact(real.home, 'export')
+  assert sorted(p.name for p in (export / 'proteins').iterdir()) == sorted([
+    'disease-tree.owl', 'molecule-tree.owl', 'molecule-tree-with-gene.owl',
+    'parent-proteins.tsv', 'source-parents.tsv', 'epitope-mappings.tsv'])
+  assert (export / 'organisms' / 'subspecies-tree.owl').stat().st_size > 0
+  molecule = (export / 'proteins' / 'molecule-tree.owl').read_text()
+  assert 'ontology/2026-12-09/molecule-tree.owl' in molecule     # version date is a pinned parameter
+
+  db = sqlite3.connect(real.home / 'state.db')
+  totals = dict(db.execute("SELECT metric, value FROM metrics WHERE species='TOTAL'").fetchall())
+  assert totals['epitopes_total'] > 0 and totals['epitopes_assigned'] > 0
+
+  run_id = db.execute('SELECT id FROM runs ORDER BY rowid DESC').fetchone()[0]
+  code, out = real('publish', run_id, '--to', 'test')
+  assert code == 0, out
+  live = real.home / 'published' / 'test' / 'latest' / 'proteins'
+  assert (live / 'epitope-mappings_new.tsv').read_text() == ''   # first publish, as `make leidos`
+  assert (live / 'epitope-mappings.tsv').samefile(export / 'proteins' / 'epitope-mappings.tsv')
+
+  code, out = real('run', 'weekly')                               # nothing changed: nothing runs
+  assert code == 0 and 'start' not in out

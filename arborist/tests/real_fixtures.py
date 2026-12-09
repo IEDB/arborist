@@ -127,12 +127,54 @@ def make_allergens(path):
                   'Gor g 1,Gorilla gorilla,\n')
 
 
+SPECIES_META = {
+  '108': ('Spirosoma linguale', 'UP000002028', '504472', 'Reference proteome', 'Spirosoma linguale DSM 74'),
+  '3052236': ('Hepacivirus platyrrhini', 'UP000007049', '2847087', 'Reference proteome', 'GB virus B'),
+}
+
+
+def make_species(dest):
+  """Selections for the two non-vertebrate fixture species, with the species-data.tsv a
+  current selection writes (the repo fixtures predate it). Vertebrates get no selection,
+  so assign skips them as EMPTY species: their ARC step needs dev's Biopython."""
+  import shutil
+  for taxon, (name, upid, ptaxon, ptype, label) in SPECIES_META.items():
+    shutil.copytree(FIXTURES / 'species' / taxon, dest / taxon)
+    (dest / taxon / 'species-data.tsv').write_text(
+      'Species Taxon ID\tSpecies Name\tProteome ID\tProteome Taxon ID\tProteome Type\tProteome Label\n'
+      f'{taxon}\t{name}\t{upid}\t{ptaxon}\t{ptype}\t{label}\n')
+  return dest
+
+
+OWL = """<?xml version="1.0"?>
+<rdf:RDF xmlns:owl="http://www.w3.org/2002/07/owl#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#">
+  <owl:Ontology rdf:about="https://ontology.iedb.org/ontology/{name}.owl"/>
+{classes}
+</rdf:RDF>
+"""
+CLASS = ('  <owl:Class rdf:about="http://purl.obolibrary.org/obo/{id}"><rdfs:label>{label}</rdfs:label>'
+         '{parent}</owl:Class>')
+
+
+def make_owl(path, name, classes):
+  rows = [CLASS.format(id=i, label=label, parent=f'<rdfs:subClassOf rdf:resource="http://purl.obolibrary.org/obo/{p}"/>'
+                       if p else '') for i, label, p in classes]
+  path.write_text(OWL.format(name=name, classes='\n'.join(rows)))
+
+
 def make_workspace(root, home='home'):
   """Inputs plus an arborist.toml for the real pipeline, all offline. Returns the config path."""
   root = Path(root)
   make_iedb_dump(root / 'iedb_dump')
   make_taxdmp(root / 'taxdmp.zip')
   make_allergens(root / 'allergens.csv')
+  make_species(root / 'species')
+  make_owl(root / 'nonpeptide.owl', 'nonpeptide-tree', [
+    ('BFO_0000040', 'material entity', None), ('BFO_0000023', 'role', None),
+    ('CHEBI_15377', 'water', 'BFO_0000040')])
+  make_owl(root / 'disease.owl', 'disease-tree', [
+    ('DOID_4', 'disease', None), ('DOID_162', 'cancer', 'DOID_4')])
   config = root / 'arborist.toml'
   config.write_text(f"""
 [arborist]
@@ -160,6 +202,15 @@ file = "allergens.csv"
 release = "2026_04"
 
 [proteome]
-source = "{FIXTURES / 'species'}"
+source = "species"
+
+[molecule]
+nonpeptide = "nonpeptide.owl"
+
+[disease]
+file = "disease.owl"
+
+[ontology]
+version_date = "2026-12-09"
 """)
   return config

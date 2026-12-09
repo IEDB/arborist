@@ -97,3 +97,46 @@ def test_dashboard_shows_runs_published_and_trends(ws):
   golden = db.execute("SELECT run_id FROM run_tags WHERE tag='golden'").fetchone()[0]
   totals_section = html.split('Totals over time')[1].split('</table>')[0]
   assert golden not in totals_section                     # golden replays stay out of trends
+
+
+class FakeSMTP:
+  sent = []
+  fail = False
+
+  def __init__(self, host, port, timeout=None):
+    if FakeSMTP.fail:
+      raise ConnectionRefusedError('relay down')
+
+  def __enter__(self):
+    return self
+
+  def __exit__(self, *exc):
+    return False
+
+  def send_message(self, message):
+    FakeSMTP.sent.append(message)
+
+
+def test_one_mail_per_run_with_the_verdict_as_subject(ws, monkeypatch):
+  import smtplib
+  monkeypatch.setattr(smtplib, 'SMTP', FakeSMTP)
+  FakeSMTP.sent, FakeSMTP.fail = [], False
+  ws.fail('proteome', '10090')
+  assert ws.cli('run', 'weekly')[0] == 1                       # no [notify] to: no mail
+  assert FakeSMTP.sent == []
+
+  config = ws.root / 'arborist.toml'
+  config.write_text(config.read_text() + '\n[notify]\nto = ["dan@example.org"]\n')
+  code, out = ws.cli('resume')                                 # fails again, now with a mail
+  assert code == 1
+  (message,) = FakeSMTP.sent
+  assert message['Subject'].startswith('[TEST] Arborist') and 'RED - run failed at proteome [10090]' in message['Subject']
+  assert message['X-Priority'] == '1'
+  body = message.get_body(('plain',)).get_content()
+  assert 'UniProt said no for 10090' in body and 'arborist resume' in body
+  assert any(part.get_filename().endswith('.html') for part in message.iter_attachments())
+
+  FakeSMTP.fail = True
+  ws.fail('proteome', '10090', on=False)
+  code, out = ws.cli('resume')
+  assert code == 0 and 'warning: run mail not sent' in out     # mail trouble never fails the run

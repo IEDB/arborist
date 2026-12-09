@@ -27,3 +27,24 @@ release = "auto"                  # or e.g. "2026_04"; a new release reselects p
 
 [proteome]
 source = "uniprot"                # or a directory to import selections from, e.g. "/mnt/data/arborist/build/species"
+
+[molecule]
+nonpeptide = "/mnt/data/arborist/nonpeptide-tree-20240305.owl"
+
+[disease]
+file = ""                         # "" = build from DOID, ONTIE and the IEDB sheet (network)
+
+[ontology]
+version_date = "auto"             # date in the molecule/disease version IRIs; "auto" = today, recorded per run
+
+[notify]
+to = []                           # e.g. ["dmarrama@lji.org"]; empty = no mail
+from = "arborist@lji.org"
+smtp_host = "smtp.lji.org"
+smtp_port = 25
+
+[gate]                            # optional: alert.py thresholds (defaults shown)
+yellow_pct = 2.0
+orange_pct = 10.0
+red_pct = 25.0
+ratio_red_pct = 10.0

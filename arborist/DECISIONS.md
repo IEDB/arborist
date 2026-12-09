@@ -94,9 +94,26 @@ Branch `rewrite/arborist-cli`. Design source: `~/reports/1209-arborist-oom/rewri
 | `proteome` | `select_proteome.py` loop, mutable `build/species` | **adapter, selector unchanged** | `ProteomeSelector` per species in a private build dir. Only selection files are kept, so stale `*mers` indexes and old ARC caches can never travel. `proteome.source` = `uniprot` or a directory to import (an existing `build/species`, a golden copy). |
 | `assign` | `assign.py` loop with module globals | **adapter, handler unchanged** | `AssignmentHandler` per species in a private build dir, with symlinks to the read-only selection. Reproduces `expected-assignments.tsv` for the two non-vertebrate fixture species. |
 | `combine` | `assign.combine_data` (all species in memory) | **port** | assignments and sources streamed line by line, in numeric species order; species-data keeps the polars logic. Only active species are combined; today every directory under `build/species` is, including inactive ones. Difference to be measured on the golden build. |
+| `metrics` | `stats.py` appending a column to a mutable sheet in the repo root | **port the I/O, keep `compute_week_stats`** | written as the run's `metrics.tsv` and loaded into the ledger; history is across runs, not a sheet |
+| gate | `alert.py` comparing the last two sheet columns; `diff_metrics.py` for promotion | **adapter, grading unchanged** | `compute_findings` + `compute_overview_findings` + `overall_status` on this run vs its baseline run; levels GREEN/YELLOW/ORANGE/RED; thresholds overridable under `[gate]` |
+| `mappings` | `immunomebrowser.py` (writes into `build/arborist`) | **wrap** | run unchanged with `-b` on a private build dir linked to the combine output |
+| `protein_tree` | `build.py` `__main__` against the shared Nanobot DB, then ldtab + ROBOT | **port `__main__` (I/O only), `build_tree` unchanged** | organism tree read from the organism stage's database (read-only); private database with the prefix table; same indexes, ldtab export, robot convert |
+| `molecule` | ROBOT recipe, version IRI from `date` | **wrap** | same command; the date is the parameter `ontology.version_date` ("auto" = today, recorded), so a run is reproducible |
+| `disease` | `src/disease/Makefile` (DOID, ONTIE `master`, Google Sheet; network) | **wrap** | the Makefile runs unchanged in a private copy with `ROBOT` and `TODAY` passed in. `disease.file` uses a given disease-tree.owl offline. |
+| `export` | `make leidos` (rotation by `rm -rf`/`mv`) + e2e tests | **rewrite** | the consumer files under the same names (`proteins/`, `organisms/`), checked against the contract `tests/test_protein_output.py` asserted |
+| publish | `make leidos` rotation; `promote-to-prod.sh` | **rewrite** | hard-linked run directory + atomic `latest`/`previous` symlinks. `epitope-mappings_new.tsv` is derived at publish time against what was live (as `generate_new_mappings.py`). Every change is a ledger event; `rollback` swaps back. |
+| run mail | `notify_failure.py`, `alert.py` digest, `notify_email.py` | **rewrite** | one mail per run: subject = the verdict line, body = the text report, report.html attached. `[notify] to` is empty by default, so dev mails nobody unless configured. A failed send is a warning, never a run failure. |
 
 **Not verified on this workstation:**
 - **vertebrate assignment:** ARC imports `Bio.Blast.Applications`, which the local Biopython lacks; dev's environment has it
-- **network and MySQL paths:** snapshot listing, table fetch, taxdmp/allergen download, UniProt selection
+- **network and MySQL paths:** snapshot listing, table fetch, taxdmp/allergen download, UniProt selection, the disease tree from DOID/ONTIE/sheet
 - **byte equality with today's outputs:** needs the golden build
 - **ARC cache (changed behaviour):** today, a vertebrate's `arc-results.tsv` stays in the mutable species directory and is reused by the next run. Here it is not carried over, which is hidden state. A vertebrate whose slice changed reruns ARC. The cost of this has not been measured.
+
+## Not built yet (needs a decision, dev access or real data)
+1. **Golden comparison.** Run `weekly` on dev against a frozen copy of the 12/08–09 build, with `proteome.source` = that build's species and `iedb.dump` = its IEDB tables. Then diff every export file (`robot diff` for OWL) and the metrics. Needs Dan's go: real data, dev disk.
+2. **Publishing to another host** (dev → prod, and pepmatch-curation `.pepidx` sync). Local publish only, for now; `promote-to-prod.sh` remains the way to prod. Blocked on Dan's answer about prod's role (build vs serve-only).
+3. **Proteome selection report and skipped-proteome summary** (`report_proteomes.py`, `fetch-skipped.tsv`) in the run report.
+4. **`arborist watch`** (the UniProt release watch, today `ops/uniprot-cron/watch-release.py`).
+5. **Install:** service account, `/etc/arborist/dev.toml`, and the systemd unit in `arborist/ops/` (root, once), plus the nginx root pointing at `published/<env>/latest`.
+6. **Retiring** the Makefile, `arborist.sh`, `refresh-run.sh` and `promote-to-prod.sh`, after shadow runs agree. James's approval is needed before `main`.

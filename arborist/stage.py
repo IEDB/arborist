@@ -66,6 +66,8 @@ class Pipeline:
   resolvers: dict = field(default_factory=dict)
   metric_labels: dict = field(default_factory=dict)
   gate_fn: object = None
+  publishes: str | None = None    # the stage whose output `arborist publish` puts live
+  publish_fn: object = None       # fn(new_dir, previous_dir_or_None): files derived at publish time
 
   def stage(self, *, inputs=(), outputs=(), params=(), files=(), secrets=(), hints=(), per=None,
             split=None, mem_gb=1.0, threads=1, code=(), version=None, metrics=False, name=None):
@@ -115,6 +117,15 @@ class Pipeline:
     self.gate_fn = fn
     return fn
 
+  def on_publish(self, stage):
+    """Declare the published stage; the decorated fn(new_dir, previous_dir) may add files
+    that depend on what was live before (e.g. a delta against the previous publish)."""
+    def register(fn):
+      self.publishes = stage
+      self.publish_fn = fn
+      return fn
+    return register
+
   def fan_out(self, kind, *, stage):
     """Declare that items of `kind` are read from `stage`'s output by the decorated fn."""
     def register(fn):
@@ -160,6 +171,8 @@ class Pipeline:
       for name in stages:
         if name not in self.stages:
           raise DeclarationError(f'target {target!r} lists unknown stage {name!r}')
+    if self.publishes and self.publishes not in self.stages:
+      raise DeclarationError(f'on_publish names unknown stage {self.publishes!r}')
     self.order()
 
   def order(self, names=None):

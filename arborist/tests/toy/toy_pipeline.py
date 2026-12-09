@@ -119,6 +119,14 @@ PIPELINE.target('weekly', ['combine'])
 PIPELINE.metric('proteins', 'Proteins assigned')
 
 
+@PIPELINE.on_publish('combine')
+def delta(new_dir, previous_dir):
+  """Lines of all.tsv that were not live before (like epitope-mappings_new.tsv)."""
+  new = (new_dir / 'all.tsv').read_text().splitlines()
+  old = set((previous_dir / 'all.tsv').read_text().splitlines()) if previous_dir else set()
+  (new_dir / 'new.tsv').write_text(''.join(line + '\n' for line in new if line not in old))
+
+
 @PIPELINE.gate
 def gate(current, baseline, config):
   if baseline is None:

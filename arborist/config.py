@@ -26,6 +26,7 @@ class Config:
   memory_gb: float
   workers: int
   params: dict
+  notify: dict      # [notify]: to (list), from, smtp_host, smtp_port; empty `to` = no mail
 
 
 def _flatten(table, prefix=''):
@@ -53,6 +54,9 @@ def load(path, overrides=()):
     raise ConfigError(f'config file not found: {path}')
   raw = tomllib.loads(path.read_text())
   core = raw.pop('arborist', {})
+  notify = raw.pop('notify', {})
+  if isinstance(notify.get('to', []), str):
+    notify['to'] = [notify['to']]
   env = core.get('env')
   if env not in ENVS:
     raise ConfigError(f'{path}: [arborist] env must be one of {", ".join(ENVS)}, got {env!r}')
@@ -79,4 +83,6 @@ def load(path, overrides=()):
     memory_gb=float(core.get('memory_gb', 24)),
     workers=int(core.get('workers', 4)),
     params=params,
+    notify={'to': list(notify.get('to', [])), 'from': notify.get('from', 'arborist@lji.org'),
+            'smtp_host': notify.get('smtp_host', 'smtp.lji.org'), 'smtp_port': int(notify.get('smtp_port', 25))},
   )

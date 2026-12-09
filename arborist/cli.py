@@ -9,10 +9,12 @@
   arborist rerun assign --species 9606
   arborist status                     what is running / last run / what is published
   arborist runs                       recent runs
-  arborist report [RUN]               the run report (text; --html for the file path)
+  arborist report [RUN]               print the run report; writes runs/<id>/report.html
   arborist publish RUN --to dev       gate must be green, or --approve
   arborist rollback dev
+  arborist gc --keep 4                delete stored outputs no kept run uses
   arborist ledger rebuild             rebuild state.db from the store and runs/
+  arborist dashboard                  write the dashboard page
 """
 
 import argparse
@@ -154,6 +156,13 @@ def cmd_rollback(home, args):
   return 0
 
 
+def cmd_gc(home, args):
+  from .publish import gc
+  with home.lock():
+    gc(home, keep=args.keep, dry_run=args.dry_run)
+  return 0
+
+
 def cmd_ledger(home, args):
   counts = rebuild(home.ledger, home.store, home.runs)
   print('ledger rebuilt: ' + ', '.join(f'{k} {v}' for k, v in counts.items()))
@@ -222,6 +231,11 @@ def parser():
   r = sub.add_parser('dashboard', help='write home/dashboard/index.html (runs and trends)')
   r.add_argument('--limit', type=int, default=30)
   r.set_defaults(fn=cmd_dashboard)
+
+  r = sub.add_parser('gc', help='delete stored outputs that no kept run uses')
+  r.add_argument('--keep', type=int, default=4, help='finished runs to keep per env (default 4)')
+  r.add_argument('--dry-run', action='store_true')
+  r.set_defaults(fn=cmd_gc)
   return p
 
 

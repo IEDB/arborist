@@ -11,7 +11,7 @@ from datetime import datetime
 
 from .metrics import TOTAL
 
-LEVELS = ('GREEN', 'YELLOW', 'RED')
+LEVELS = ('GREEN', 'YELLOW', 'ORANGE', 'RED')
 
 
 def seconds_between(start, end):
@@ -176,7 +176,7 @@ CSS = """
 body{font:14px/1.45 system-ui,sans-serif;margin:24px;max-width:1100px;color:#222}
 h1{font-size:20px;margin:0 0 4px} h2{font-size:16px;margin:22px 0 6px}
 .v{display:inline-block;padding:2px 10px;border-radius:4px;color:#fff;font-weight:600}
-.GREEN{background:#2e7d32}.YELLOW{background:#b38600}.RED{background:#c62828}
+.GREEN{background:#2e7d32}.YELLOW{background:#b38600}.ORANGE{background:#e65100}.RED{background:#c62828}
 table{border-collapse:collapse;width:100%} td,th{padding:3px 8px;border-bottom:1px solid #e3e3e3;text-align:left}
 th{background:#f5f5f5} td.n{text-align:right;font-variant-numeric:tabular-nums}
 .muted{color:#777} pre{background:#f7f7f7;padding:8px;overflow:auto} .warn{color:#c62828;font-weight:600}
