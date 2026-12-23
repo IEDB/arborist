@@ -153,7 +153,6 @@ def _stage_promote(tmp_path):
   key = tmp_path / 'key'
   for d in (dev / 'build' / 'species', dev / '_venv' / 'bin', prod, pepmatch, state, logs, bin_dir):
     d.mkdir(parents=True)
-  (pepmatch / '.staging').mkdir()  # left by earlier real runs; a dry run does not create it
   key.write_text('x')
   (state / 'state.json').write_text('{"last_seen_release": "2026_04", "last_gate_exit": 0}')
 
@@ -266,5 +265,7 @@ def test_dry_run_prints_the_skip_list_and_writes_nothing(tmp_path):
   assert (prod / '9606' / 'proteome.fasta').read_text() == '>old\nAA\n'
   assert not (prod / '2222').exists()
   assert list(logs.iterdir()) == []
-  assert [p.name for p in pepmatch.iterdir()] == ['.staging']
-  assert list((pepmatch / '.staging').iterdir()) == []
+  # pepmatch-curation has no .staging dir before the first real run (seen 2026-12-23);
+  # the dry run must neither need it nor create it.
+  assert list(pepmatch.iterdir()) == []
+  assert list(dev.parent.glob('.pepidx-promote.*')) == []  # staging hardlinks cleaned up
