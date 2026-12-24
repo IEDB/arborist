@@ -201,4 +201,4 @@ def test_weekly_end_to_end_then_publish(real):
   (reference / 'proteins' / 'source-parents.tsv').write_text('\n'.join(rows) + '\n')
   code, out = real('diff', run_id, str(reference))
   assert code == 1 and 'DIFFERENT    source-parents.tsv' in out
-  assert "same 'Source ID'; columns that differ: Parent Protein Gene (1)" in out
+  assert "on 'Source ID'; columns that differ: Parent Protein Gene (1)" in out

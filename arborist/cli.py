@@ -102,7 +102,7 @@ def cmd_status(home, args):
     status, note = run['status'], ''
     if status == 'running' and not _alive(run['pid']):
       status, note = 'stale', '  (its process is gone: arborist resume)'
-    print(f'{status.upper():<9}{run["id"]}  {run["env"]}  started {run["started"]}'
+    print(f'{status.upper():<8} {run["id"]}  {run["env"]}  started {run["started"]}'
           + (f'  ended {run["ended"]}' if run['ended'] else '') + note)
     stages = json.loads(run['manifest'])['stages']
     order = home.pipeline.order(stages)
@@ -200,7 +200,7 @@ def cmd_diff(home, args):
   if not names:
     raise RunError('this pipeline declares no compared files; name them with --file')
   failed = diff.compare(left, right, names, ignores=args.ignore_lines, ignore_order=args.ignore_order,
-                        examples=args.examples, robot=args.robot)
+                        examples=args.examples, robot=args.robot, keys=args.key or ())
   return 1 if failed else 0
 
 
@@ -274,6 +274,8 @@ def parser():
   r.add_argument('--ignore-lines', action='append', default=[], metavar='REGEX',
                  help='leave out lines matching REGEX (reported with counts)')
   r.add_argument('--examples', type=int, default=5, help='example rows shown per side (default 5)')
+  r.add_argument('--key', action='append', metavar='COLUMN',
+                 help='TSV column(s) pairing differing rows for the per-column count (default: the first column)')
   r.add_argument('--robot', metavar='PATH', help='also run `robot diff` on OWL files that differ')
   r.add_argument('--twice', metavar='TARGET', help='build TARGET twice in fresh homes under --work, then compare')
   r.add_argument('--twice-cmd', metavar='COMMAND',

@@ -11,8 +11,8 @@ Pass criterion (Dan, design Q7): row-identical. Nothing is normalized. A file is
 IDENTICAL only when its bytes are. Otherwise the report gives, per file: header
 change, rows only on one side (exact counts, as multisets), the first differing
 line, row order and the final newline, with example rows and, for TSVs, which
-columns differ between rows that share a first-column value. Rows are lines
-(without their '\\n'): a quoting or line-ending change is a difference.
+columns differ between rows paired on a unique key (first column, or --key).
+Rows are lines (without their '\\n'): a quoting or line-ending change is a difference.
 
 Two ignores exist for things Dan may decide to accept; each use is printed with
 what it ignored, and a file that passes only because of one says so:
@@ -157,7 +157,49 @@ class Result:
     return self.status in ('DIFFERENT', 'ONLY-LEFT', 'ONLY-RIGHT')
 
 
-def compare_file(name, a, b, ignores=(), ignore_order=False, examples=5, robot=None):
+def _by_key(header, sample_a, sample_b, keys, scope):
+  """Pair differing rows that share a key (default: the first column) and count the columns
+  that differ. A key value held by several differing rows on one side is not paired."""
+  columns = [c.decode('utf-8', 'replace') for c in header.split(b'\t')]
+  names = list(keys) or columns[:1]
+  missing = [k for k in names if k not in columns]
+  if missing:
+    return [f'no column {", ".join(repr(k) for k in missing)}: no by-key analysis']
+  index = [columns.index(k) for k in names]
+  label = ' + '.join(repr(k) for k in names)
+
+  def keyed(sample):
+    rows, seen = {}, {}
+    for _, line in sample:
+      fields = line.split(b'\t')
+      key = tuple(fields[i] if i < len(fields) else None for i in index)
+      seen[key] = seen.get(key, 0) + 1
+      rows[key] = fields
+    return rows, seen
+
+  rows_a, seen_a = keyed(sample_a)
+  rows_b, seen_b = keyed(sample_b)
+  shared = [k for k in rows_a if k in rows_b]
+  pairs = [k for k in shared if seen_a[k] == 1 and seen_b[k] == 1]
+  unpaired = sum(seen_a[k] for k in shared if seen_a[k] > 1 or seen_b[k] > 1)
+  lines = []
+  if pairs:
+    counts = {}
+    for key in pairs:
+      x, y = rows_a[key], rows_b[key]
+      for i in range(max(len(x), len(y))):
+        if (x[i] if i < len(x) else None) != (y[i] if i < len(y) else None):
+          column = columns[i] if i < len(columns) else f'#{i + 1}'
+          counts[column] = counts.get(column, 0) + 1
+    lines.append(f'{len(pairs):,} left rows pair with one right row on {label}{scope}; columns that differ: '
+                 + ', '.join(f'{c} ({n:,})' for c, n in sorted(counts.items(), key=lambda x: -x[1])))
+  if unpaired:
+    lines.append(f'{unpaired:,} left rows share their {label} with other differing rows: not paired '
+                 '(name a unique key with --key)')
+  return lines
+
+
+def compare_file(name, a, b, ignores=(), ignore_order=False, examples=5, robot=None, keys=()):
   if a is None and b is None:
     return Result(name, 'NOT-COMPARED', ['absent on both sides'])
   if a is None or b is None:
@@ -229,30 +271,9 @@ def compare_file(name, a, b, ignores=(), ignore_order=False, examples=5, robot=N
     detail.append(f'first differing row: left line {ra[0] if ra else "-"}, right line {rb[0] if rb else "-"}')
 
   if tsv and sample_a and sample_b:
-    columns = header_a.split(b'\t')
-    by_key = {}
-    for _, line in sample_b:
-      fields = line.split(b'\t')
-      by_key.setdefault(fields[0], fields)
-    changed, counts = 0, {}
-    for _, line in sample_a:
-      fields = line.split(b'\t')
-      other = by_key.get(fields[0])
-      if other is None:
-        continue
-      changed += 1
-      for i in range(max(len(fields), len(other))):
-        x = fields[i] if i < len(fields) else None
-        y = other[i] if i < len(other) else None
-        if x != y:
-          column = columns[i].decode('utf-8', 'replace') if i < len(columns) else f'#{i + 1}'
-          counts[column] = counts.get(column, 0) + 1
-    if changed:
-      scope = '' if len(sample_a) == only_a and len(sample_b) == only_b else \
-              f' (among the first {len(sample_a):,} left / {len(sample_b):,} right differing rows)'
-      detail.append(f'{changed:,} left rows have a right row with the same {columns[0].decode()!r}{scope}; '
-                    'columns that differ: ' + ', '.join(f'{c} ({n:,})' for c, n in
-                                                        sorted(counts.items(), key=lambda x: -x[1])))
+    detail += _by_key(header_a, sample_a, sample_b, keys,
+                      '' if len(sample_a) == only_a and len(sample_b) == only_b else
+                      f' (among the first {len(sample_a):,} left / {len(sample_b):,} right differing rows)')
   for number, line in sample_a[:examples]:
     detail.append(f'- left  {number}: {_show(line)}')
   for number, line in sample_b[:examples]:
@@ -288,7 +309,7 @@ def _robot_diff(robot, a, b):
 
 
 # --- the command ------------------------------------------------------------------------
-def compare(left, right, names, ignores=(), ignore_order=False, examples=5, robot=None, out=print):
+def compare(left, right, names, ignores=(), ignore_order=False, examples=5, robot=None, keys=(), out=print):
   """Compare `names` between two sides; print the report; return the failed results."""
   try:
     patterns = [re.compile(p.encode()) for p in ignores]
@@ -300,7 +321,7 @@ def compare(left, right, names, ignores=(), ignore_order=False, examples=5, robo
   out('criterion: row-identical; ignored: ' + ('; '.join(rules) if rules else 'nothing'))
   results = []
   for name in names:
-    result = compare_file(name, left.find(name), right.find(name), patterns, ignore_order, examples, robot)
+    result = compare_file(name, left.find(name), right.find(name), patterns, ignore_order, examples, robot, keys)
     results.append(result)
     out(f'\n{result.status:<13}{name}')
     out('\n'.join(f'  {line}' for line in result.detail))

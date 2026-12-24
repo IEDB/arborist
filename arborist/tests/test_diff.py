@@ -40,7 +40,7 @@ def test_a_changed_row_is_reported_with_the_column_that_changed(sides):
   assert code == 1, out
   assert 'DIFFERENT    x.tsv' in out
   assert 'rows only in left: 1   rows only in right: 1' in out
-  assert "1 left rows have a right row with the same 'id'; columns that differ: parent (1)" in out
+  assert "1 left rows pair with one right row on 'id'; columns that differ: parent (1)" in out
   assert '- left  3: 2\tbeta\tP2' in out and '+ right 3: 2\tbeta\tP9' in out
   assert 'first differing row: left line 3, right line 3' in out
 
@@ -50,6 +50,19 @@ def test_rows_are_compared_as_multisets(sides):
   code, out = sides.diff('--file', 'x.tsv')
   assert code == 1
   assert 'rows only in left: 1   rows only in right: 0' in out and '- left  4: 3\tgamma\tP3' in out
+
+
+def test_rows_are_paired_only_on_a_unique_key(sides):
+  head = 'species\tepitope\tparent\n'
+  sides('k.tsv', head + '1\ta\tP1\n1\tb\tP2\n', head + '1\ta\tP7\n1\tb\tP8\n')
+  code, out = sides.diff('--file', 'k.tsv')
+  assert code == 1
+  assert "2 left rows share their 'species' with other differing rows: not paired (name a unique key with --key)" in out
+  assert 'pair with one right row' not in out
+  code, out = sides.diff('--file', 'k.tsv', '--key', 'species', '--key', 'epitope')
+  assert "2 left rows pair with one right row on 'species' + 'epitope'; columns that differ: parent (2)" in out
+  code, out = sides.diff('--file', 'k.tsv', '--key', 'nope')
+  assert "no column 'nope': no by-key analysis" in out
 
 
 def test_row_order_is_a_difference_unless_ignored_and_then_it_is_reported(sides):

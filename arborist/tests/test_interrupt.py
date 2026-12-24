@@ -64,6 +64,7 @@ def test_sigterm_stops_the_jobs_and_marks_the_run_interrupted(ws):
   assert not alive(job)                                                  # the orchestrator stopped it
   assert _run_status(ws, run_id) == 'interrupted'
   assert json.loads((ws.home / 'runs' / run_id / 'result.json').read_text())['status'] == 'interrupted'
+  assert ws.cli('status')[1].startswith(f'INTERRUPTED {run_id}  test')
 
   ws.hang('proteome', '10090', on=False)
   ws.reset_executions()

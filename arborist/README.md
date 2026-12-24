@@ -41,7 +41,7 @@ state.db                         the ledger
 ## The golden check (`arborist diff`)
 - **What it compares:** the pipeline's golden set (`PIPELINE.compare(...)` in `pipeline/__init__.py`): the 4 consumer TSVs, the 3 combined tables and the 4 consumer OWLs. `--file NAME` picks others.
 - **Sides:** a run id (its published dir, then the published stage's artifact, then its other single-job artifacts), or `DIR[:DIR...]` searched by file name.
-- **Criterion:** row-identical. Without ignores, a file passes only if its bytes are identical. Otherwise the report lists header changes, rows only on one side (exact counts), the first differing row, row order, the final newline, and for TSVs the columns that differ between rows sharing a first-column value. Exit 1 on any difference.
+- **Criterion:** row-identical. Without ignores, a file passes only if its bytes are identical. Otherwise the report lists header changes, rows only on one side (exact counts), the first differing row, row order, the final newline, and for TSVs the columns that differ between rows paired on a unique key (the first column, or `--key COL`). Exit 1 on any difference.
 - **Ignores:** nothing is normalized. `--ignore-order` and `--ignore-lines REGEX` exist for differences Dan accepts, and every use is printed with counts.
 - **Noise:** `--twice TARGET` builds twice in fresh homes; `--twice-cmd 'CMD {dir}' --seed DIR` runs any command (the old code) twice, each in its own copy of DIR.
 
