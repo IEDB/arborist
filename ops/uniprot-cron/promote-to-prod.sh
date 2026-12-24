@@ -134,22 +134,31 @@ rsync "${rsync_common[@]}" --exclude-from="$exclude_file" "$SPECIES_DIR/" "$PROD
 
 # --- pepmatch-curation: only the indexes, flattened to <taxon>_<k>mers.pepidx.
 # No --partial: a reader mmapping a half-written index is the failure this avoids.
-staging=$(mktemp -d /tmp/pepidx-promote.XXXXXX)
+# Same filesystem as build/species so `ln` makes zero-byte hardlinks. /tmp on
+# arborist-dev is the 120G root fs (~55G free); a cross-device ln used to fall
+# back to cp and copy ~65G of indexes there, in --dry-run too.
+staging=$(mktemp -d "$REPO/build/.pepidx-promote.XXXXXX")
 count=0
 for index in "$SPECIES_DIR"/*/proteome_*mers.pepidx; do
   [[ -e "$index" ]] || continue
   taxon=$(basename "$(dirname "$index")")
   kmer=$(basename "$index" .pepidx); kmer=${kmer#proteome_}
-  ln "$index" "$staging/${taxon}_${kmer}.pepidx" 2>/dev/null \
-    || cp "$index" "$staging/${taxon}_${kmer}.pepidx"
+  ln "$index" "$staging/${taxon}_${kmer}.pepidx" \
+    || die "could not hardlink $index into $staging"
   count=$(( count + 1 ))
 done
 log "staged $count index files"
 
 log "syncing indexes -> $PEPMATCH_HOST:$PEPMATCH_DIR"
-pepmatch_rsync=(-a --info=progress2 --temp-dir="$PEPMATCH_DIR/.staging")
-(( dry_run )) && pepmatch_rsync+=(-n)
-(( dry_run )) || ssh "${PEPMATCH_SSH[@]}" "$PEPMATCH_HOST" "mkdir -p '$PEPMATCH_DIR/.staging'"
+# rsync refuses a missing --temp-dir even with -n, and a dry run must not create
+# it, so the dry run goes without one.
+pepmatch_rsync=(-a --info=progress2)
+if (( dry_run )); then
+  pepmatch_rsync+=(-n)
+else
+  ssh "${PEPMATCH_SSH[@]}" "$PEPMATCH_HOST" "mkdir -p '$PEPMATCH_DIR/.staging'"
+  pepmatch_rsync+=(--temp-dir="$PEPMATCH_DIR/.staging")
+fi
 rsync "${pepmatch_rsync[@]}" -e "$(pepmatch_ssh_cmd)" \
   "$staging/" "$PEPMATCH_HOST:$PEPMATCH_DIR/" \
   || die "pepmatch rsync failed; prod is already updated, snapshot $snapshot retained"
@@ -157,8 +166,12 @@ rsync "${pepmatch_rsync[@]}" -e "$(pepmatch_ssh_cmd)" \
 # --- verify. rsync -c re-reads and compares content on both sides. Only
 # transfers count; directory mtimes do not. Never --delete: prod-only files are
 # expected.
+# Fails closed: an rsync error is a failed verification, and the itemized list
+# is captured whole before grep, so pipefail + SIGPIPE cannot hide a difference.
 differs() {
-  rsync -acn --itemize-changes "$@" | grep -Eq '^(>|<|c)'
+  local out
+  out=$(rsync -acn --itemize-changes "$@") || die "verification rsync failed: $*"
+  grep -Eq '^(>|<|c)' <<<"$out"
 }
 
 if (( dry_run )); then
