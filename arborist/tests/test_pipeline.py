@@ -185,3 +185,20 @@ def test_weekly_end_to_end_then_publish(real):
 
   code, out = real('run', 'weekly')                               # nothing changed: nothing runs
   assert code == 0 and 'start' not in out
+
+  # The golden check: the run vs a reference directory laid out like dev's build/
+  # (proteins/latest, organisms/latest, arborist/), then with one consumer field changed.
+  reference = real.root / 'reference'
+  for src, dest in ((live, reference / 'proteins'), (live.parent / 'organisms', reference / 'organisms'),
+                    (_artifact(real.home, 'combine'), reference / 'arborist')):
+    dest.mkdir(parents=True)
+    for path in src.iterdir():
+      (dest / path.name).write_bytes(path.read_bytes())
+  code, out = real('diff', run_id, str(reference))
+  assert code == 0 and 'summary  IDENTICAL 11  ->  row-identical' in out, out
+  rows = (reference / 'proteins' / 'source-parents.tsv').read_text().splitlines()
+  rows[1] = '\t'.join(rows[1].split('\t')[:-1] + ['CHANGED'])
+  (reference / 'proteins' / 'source-parents.tsv').write_text('\n'.join(rows) + '\n')
+  code, out = real('diff', run_id, str(reference))
+  assert code == 1 and 'DIFFERENT    source-parents.tsv' in out
+  assert "same 'Source ID'; columns that differ: Parent Protein Gene (1)" in out

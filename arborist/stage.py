@@ -68,6 +68,7 @@ class Pipeline:
   gate_fn: object = None
   publishes: str | None = None    # the stage whose output `arborist publish` puts live
   publish_fn: object = None       # fn(new_dir, previous_dir_or_None): files derived at publish time
+  compared: tuple = ()            # file names `arborist diff` compares by default (the golden set)
 
   def stage(self, *, inputs=(), outputs=(), params=(), files=(), secrets=(), hints=(), per=None,
             split=None, mem_gb=1.0, threads=1, code=(), version=None, metrics=False, name=None):
@@ -101,6 +102,10 @@ class Pipeline:
       )
       return fn
     return register
+
+  def compare(self, *names):
+    """Declare the files `arborist diff` compares by default: what a golden check must cover."""
+    self.compared = tuple(names)
 
   def metric(self, name, label):
     """Human label for a metric name, used by reports and the dashboard."""

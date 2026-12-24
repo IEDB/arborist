@@ -1,0 +1,352 @@
+"""`arborist diff`: row-level comparison of build outputs (the golden check).
+
+A side is either a run id or directories:
+  run id       its published directory (if any), then the artifact of the published
+               stage, then the run's other single-job artifacts; the first that holds
+               a file name wins
+  DIR[:DIR..]  each directory searched recursively by file name; a name found twice
+               in one directory is an error (name a narrower directory)
+
+Pass criterion (Dan, design Q7): row-identical. Nothing is normalized. A file is
+IDENTICAL only when its bytes are. Otherwise the report gives, per file: header
+change, rows only on one side (exact counts, as multisets), the first differing
+line, row order and the final newline, with example rows and, for TSVs, which
+columns differ between rows that share a first-column value. Rows are lines
+(without their '\\n'): a quoting or line-ending change is a difference.
+
+Two ignores exist for things Dan may decide to accept; each use is printed with
+what it ignored, and a file that passes only because of one says so:
+  --ignore-order        same rows in another order
+  --ignore-lines REGEX  lines matching REGEX (e.g. a dated version IRI)
+
+Noise checks (is the build deterministic at all?):
+  --twice TARGET        build TARGET twice, in two fresh homes under --work, and compare
+  --twice-cmd COMMAND   run any command (e.g. the old code) twice, each in its own copy
+                        of --seed ({dir} = that copy), and compare the copies
+"""
+
+import dataclasses
+import hashlib
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+from .runner import Home, RunError, start
+
+SAMPLE = 1000          # differing rows kept per side for the by-key column analysis
+
+
+def _digest(line):
+  return hashlib.blake2b(line, digest_size=16).digest()
+
+
+# --- sides ------------------------------------------------------------------------------
+class Side:
+  def __init__(self, label, roots):
+    self.label = label
+    self.roots = roots          # directories, searched in order
+    self._index = {}
+
+  def _names(self, root):
+    if root not in self._index:
+      found = {}
+      for dirpath, _, filenames in os.walk(root):
+        for name in filenames:
+          found.setdefault(name, []).append(Path(dirpath) / name)
+      self._index[root] = found
+    return self._index[root]
+
+  def find(self, name):
+    for root in self.roots:
+      paths = self._names(root).get(name, [])
+      if len(paths) > 1:
+        raise RunError(f'{name} is in {root} more than once ({", ".join(str(p) for p in paths)}); '
+                       f'name a narrower directory')
+      if paths:
+        return paths[0]
+    return None
+
+
+def resolve_side(home, spec):
+  run = home.ledger.run(spec)
+  if run is not None:
+    return run_side(home, spec)
+  dirs = [Path(p).expanduser().resolve() for p in spec.split(os.pathsep) if p]
+  missing = [str(d) for d in dirs if not d.is_dir()]
+  if not dirs or missing:
+    raise RunError(f'{spec!r} is neither a run id in {home.root} nor a directory'
+                   + (f' (not found: {", ".join(missing)})' if missing else ''))
+  return Side(spec, dirs)
+
+
+def run_side(home, run_id):
+  ledger, store, pipeline = home.ledger, home.store, home.pipeline
+  run = ledger.run(run_id)
+  if run['status'] != 'done':
+    raise RunError(f'run {run_id} is {run["status"]}; compare finished runs only')
+  roots = sorted(home.root.glob(f'published/*/runs/{run_id}'))
+  jobs = ledger.q("SELECT stage, item, key FROM jobs WHERE run_id=? AND item='' AND status IN ('built','reused')",
+                  run_id)
+  order = {name: i for i, name in enumerate(pipeline.order())}
+  jobs = sorted(jobs, key=lambda j: (j['stage'] != pipeline.publishes, order.get(j['stage'], len(order))))
+  roots += [store.path(j['stage'], None, j['key']) for j in jobs]
+  return Side(run_id, roots)
+
+
+# --- one file ---------------------------------------------------------------------------
+def _same_bytes(a, b, chunk=1 << 20):
+  if a.stat().st_size != b.stat().st_size:
+    return False
+  with open(a, 'rb') as fa, open(b, 'rb') as fb:
+    while True:
+      x, y = fa.read(chunk), fb.read(chunk)
+      if x != y:
+        return False
+      if not x:
+        return True
+
+
+def _count_lines(path, chunk=1 << 20):
+  n = 0
+  with open(path, 'rb') as handle:
+    while block := handle.read(chunk):
+      n += block.count(b'\n')
+  return n
+
+
+def _ends_with_newline(path):
+  with open(path, 'rb') as handle:
+    if handle.seek(0, os.SEEK_END) == 0:
+      return True
+    handle.seek(-1, os.SEEK_END)
+    return handle.read(1) == b'\n'
+
+
+def _rows(path, header, ignores, ignored):
+  """(line number, line) of compared rows; ignored lines are counted per pattern."""
+  with open(path, 'rb') as handle:
+    for number, raw in enumerate(handle, 1):
+      if header and number == 1:
+        continue
+      line = raw[:-1] if raw.endswith(b'\n') else raw
+      hit = next((p for p in ignores if p.search(line)), None)
+      if hit is not None:
+        pattern = hit.pattern.decode()
+        ignored[pattern] = ignored.get(pattern, 0) + 1
+        continue
+      yield number, line
+
+
+def _show(line, width=300):
+  text = line.decode('utf-8', 'replace')
+  return text if len(text) <= width else text[:width] + '…'
+
+
+@dataclasses.dataclass
+class Result:
+  name: str
+  status: str                 # IDENTICAL, PASS-IGNORED, DIFFERENT, ONLY-LEFT, ONLY-RIGHT, NOT-COMPARED
+  detail: list
+
+  @property
+  def failed(self):
+    return self.status in ('DIFFERENT', 'ONLY-LEFT', 'ONLY-RIGHT')
+
+
+def compare_file(name, a, b, ignores=(), ignore_order=False, examples=5, robot=None):
+  if a is None and b is None:
+    return Result(name, 'NOT-COMPARED', ['absent on both sides'])
+  if a is None or b is None:
+    present = a or b
+    return Result(name, 'ONLY-LEFT' if b is None else 'ONLY-RIGHT',
+                  [f'only in {"left" if b is None else "right"}: {present} ({_count_lines(present):,} lines)'])
+  if _same_bytes(a, b):
+    return Result(name, 'IDENTICAL', [f'{_count_lines(a):,} lines, byte-identical'])
+
+  tsv = name.endswith('.tsv')
+  detail = []
+  differences = []
+  header_a = header_b = None
+  if tsv:
+    with open(a, 'rb') as fa, open(b, 'rb') as fb:
+      header_a, header_b = fa.readline().rstrip(b'\n'), fb.readline().rstrip(b'\n')
+    if header_a != header_b:
+      differences.append('header differs')
+      detail += [f'header left:  {_show(header_a)}', f'header right: {_show(header_b)}']
+
+  ignored_a, ignored_b = {}, {}
+  balance, rows_a, rows_b = {}, 0, 0
+  for _, line in _rows(a, tsv, ignores, ignored_a):
+    d = _digest(line)
+    balance[d] = balance.get(d, 0) + 1
+    rows_a += 1
+  for _, line in _rows(b, tsv, ignores, ignored_b):
+    d = _digest(line)
+    balance[d] = balance.get(d, 0) - 1
+    rows_b += 1
+  need_a = {d: n for d, n in balance.items() if n > 0}
+  need_b = {d: -n for d, n in balance.items() if n < 0}
+  del balance
+  only_a, only_b = sum(need_a.values()), sum(need_b.values())
+  detail.append(f'rows: left {rows_a:,}  right {rows_b:,}' + ('  (header excluded)' if tsv else ''))
+
+  # One parallel pass: first differing row, and sample rows that are only on one side.
+  first, sample_a, sample_b = None, [], []
+  it_a, it_b = _rows(a, tsv, ignores, {}), _rows(b, tsv, ignores, {})
+  while True:
+    ra, rb = next(it_a, None), next(it_b, None)
+    if ra is None and rb is None:
+      break
+    if first is None and (ra is None or rb is None or ra[1] != rb[1]):
+      first = (ra, rb)
+    for row, need, sample in ((ra, need_a, sample_a), (rb, need_b, sample_b)):
+      if row is not None and len(sample) < SAMPLE:
+        d = _digest(row[1])
+        if need.get(d):
+          need[d] -= 1
+          sample.append(row)
+    if first is not None and len(sample_a) >= min(SAMPLE, only_a) and len(sample_b) >= min(SAMPLE, only_b):
+      break
+
+  if only_a or only_b:
+    differences.append(f'{only_a:,} rows only in left, {only_b:,} rows only in right')
+    detail.append(f'rows only in left: {only_a:,}   rows only in right: {only_b:,}   (exact, as multisets)')
+  elif first is not None:
+    ra, rb = first
+    where = f'left line {ra[0]}' if ra else 'end of left'
+    if ignore_order:
+      detail.append(f'same rows in a different order (first at {where}): IGNORED by --ignore-order')
+    else:
+      differences.append('same rows, different order')
+      detail.append(f'same rows in a different order (first at {where})')
+    detail += [f'  left  {ra[0]}: {_show(ra[1])}', f'  right {rb[0]}: {_show(rb[1])}'] if ra and rb else []
+  if first is not None and (only_a or only_b):
+    ra, rb = first
+    detail.append(f'first differing row: left line {ra[0] if ra else "-"}, right line {rb[0] if rb else "-"}')
+
+  if tsv and sample_a and sample_b:
+    columns = header_a.split(b'\t')
+    by_key = {}
+    for _, line in sample_b:
+      fields = line.split(b'\t')
+      by_key.setdefault(fields[0], fields)
+    changed, counts = 0, {}
+    for _, line in sample_a:
+      fields = line.split(b'\t')
+      other = by_key.get(fields[0])
+      if other is None:
+        continue
+      changed += 1
+      for i in range(max(len(fields), len(other))):
+        x = fields[i] if i < len(fields) else None
+        y = other[i] if i < len(other) else None
+        if x != y:
+          column = columns[i].decode('utf-8', 'replace') if i < len(columns) else f'#{i + 1}'
+          counts[column] = counts.get(column, 0) + 1
+    if changed:
+      scope = '' if len(sample_a) == only_a and len(sample_b) == only_b else \
+              f' (among the first {len(sample_a):,} left / {len(sample_b):,} right differing rows)'
+      detail.append(f'{changed:,} left rows have a right row with the same {columns[0].decode()!r}{scope}; '
+                    'columns that differ: ' + ', '.join(f'{c} ({n:,})' for c, n in
+                                                        sorted(counts.items(), key=lambda x: -x[1])))
+  for number, line in sample_a[:examples]:
+    detail.append(f'- left  {number}: {_show(line)}')
+  for number, line in sample_b[:examples]:
+    detail.append(f'+ right {number}: {_show(line)}')
+
+  newline_a, newline_b = _ends_with_newline(a), _ends_with_newline(b)
+  if newline_a != newline_b:
+    differences.append('final newline differs')
+    detail.append(f'final newline: left {"yes" if newline_a else "no"}, right {"yes" if newline_b else "no"}')
+  for pattern in sorted(set(ignored_a) | set(ignored_b)):
+    detail.append(f'IGNORED by --ignore-lines {pattern!r}: {ignored_a.get(pattern, 0):,} left lines, '
+                  f'{ignored_b.get(pattern, 0):,} right lines')
+
+  if robot and name.endswith('.owl'):
+    detail += _robot_diff(robot, a, b)
+
+  if differences:
+    return Result(name, 'DIFFERENT', [', '.join(differences)] + detail)
+  return Result(name, 'PASS-IGNORED', ['bytes differ; no difference remains after the ignores below'] + detail)
+
+
+def _robot_diff(robot, a, b):
+  with tempfile.TemporaryDirectory() as tmp:
+    report = Path(tmp) / 'robot-diff.txt'
+    done = subprocess.run([robot, 'diff', '--left', str(a), '--right', str(b), '--output', str(report)],
+                          capture_output=True, text=True)
+    if done.returncode != 0:
+      return [f'robot diff failed (exit {done.returncode}): {(done.stderr or done.stdout).strip()[-300:]}']
+    lines = report.read_text().splitlines()
+  if any('Ontologies are identical' in line for line in lines):
+    return ['robot diff: ontologies are identical (axioms and annotations)']
+  return ['robot diff (first 20 lines):'] + [f'  {line}' for line in lines[:20]]
+
+
+# --- the command ------------------------------------------------------------------------
+def compare(left, right, names, ignores=(), ignore_order=False, examples=5, robot=None, out=print):
+  """Compare `names` between two sides; print the report; return the failed results."""
+  try:
+    patterns = [re.compile(p.encode()) for p in ignores]
+  except re.error as error:
+    raise RunError(f'--ignore-lines: bad regular expression: {error}')
+  out(f'diff  left  {left.label}')
+  out(f'      right {right.label}')
+  rules = (['row order (--ignore-order)'] if ignore_order else []) + [f'lines matching {p!r}' for p in ignores]
+  out('criterion: row-identical; ignored: ' + ('; '.join(rules) if rules else 'nothing'))
+  results = []
+  for name in names:
+    result = compare_file(name, left.find(name), right.find(name), patterns, ignore_order, examples, robot)
+    results.append(result)
+    out(f'\n{result.status:<13}{name}')
+    out('\n'.join(f'  {line}' for line in result.detail))
+  counts = {}
+  for r in results:
+    counts[r.status] = counts.get(r.status, 0) + 1
+  failed = [r for r in results if r.failed]
+  out('\nsummary  ' + ', '.join(f'{s} {n}' for s, n in sorted(counts.items()))
+      + f'  ->  {"DIFFERENT" if failed else "row-identical"}')
+  return failed
+
+
+def twice(home, target, work, out=print):
+  """Build `target` twice, each in a fresh home under `work`; return the two sides."""
+  sides = []
+  for name in ('a', 'b'):
+    config = dataclasses.replace(home.config, home=Path(work).resolve() / name / 'home',
+                                 notify={**home.config.notify, 'to': []})
+    if config.home.exists() and any(config.home.iterdir()):
+      raise RunError(f'{config.home} is not empty; --twice needs a fresh --work directory')
+    side_home = Home(config)
+    run_id, failed = start(side_home, target, kind='noise', tags=('noise',),
+                           out=lambda text, name=name: out('\n'.join(f'[{name}] {t}' for t in text.splitlines())))
+    if failed:
+      raise RunError(f'build {name} failed at {failed[0].stage}; see {side_home.runs / run_id}')
+    side = run_side(side_home, run_id)
+    side.label = f'{run_id} in {config.home}'
+    sides.append(side)
+  return sides
+
+
+def twice_cmd(command, seed, work, out=print):
+  """Run `command` twice, each time in a fresh copy of `seed` ({dir} = the copy)."""
+  seed, work = Path(seed).resolve(), Path(work).resolve()
+  if not seed.is_dir():
+    raise RunError(f'--seed {seed} is not a directory')
+  sides = []
+  for name in ('a', 'b'):
+    copy = work / name
+    if copy.exists():
+      raise RunError(f'{copy} exists; --twice-cmd needs a fresh --work directory')
+    shutil.copytree(seed, copy, symlinks=True)
+    args = [arg.replace('{dir}', str(copy)) for arg in shlex.split(command)]
+    out(f'[{name}] $ {shlex.join(args)}  (in {copy})')
+    done = subprocess.run(args, cwd=copy)
+    if done.returncode != 0:
+      raise RunError(f'command {name} failed (exit {done.returncode})')
+    sides.append(Side(str(copy), [copy]))
+  return sides

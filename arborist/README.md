@@ -7,7 +7,7 @@ python -m arborist --config dev.toml run weekly --check     # the plan: in place
 python -m arborist --config dev.toml run weekly             # everything a publish needs, plus metrics and the gate
 python -m arborist --config dev.toml run refresh --uniprot 2026_05
 python -m arborist --config dev.toml status                 # what is running or ran last, per stage; what is published
-python -m arborist --config dev.toml resume                 # after a failure: only what is not in place runs
+python -m arborist --config dev.toml resume                 # after a failure, a stop or a killed process: only what is not in place runs
 python -m arborist --config dev.toml rerun assign --species 9606
 python -m arborist --config dev.toml run assign --species 9606 --species 1773
 python -m arborist --config dev.toml report                 # verdict, stages, memory, metrics vs baseline, outputs
@@ -15,6 +15,8 @@ python -m arborist --config dev.toml publish RUN --to dev   # gate must be GREEN
 python -m arborist --config dev.toml rollback dev
 python -m arborist --config dev.toml dashboard              # home/dashboard/index.html
 python -m arborist --config dev.toml gc --keep 4            # delete stored outputs no kept run uses
+python -m arborist --config dev.toml diff RUN /mnt/golden/proteins:/mnt/golden/organisms:/mnt/golden/arborist
+python -m arborist --config dev.toml diff --twice weekly --work /tmp/noise   # same inputs, two fresh builds: the noise list
 ```
 
 Configuration: one TOML per deployment; see [config.example.toml](config.example.toml). Stages never read environment variables.
@@ -35,6 +37,13 @@ dashboard/index.html             runs, verdicts, totals over time, stage time an
 tmp/                             jobs in progress
 state.db                         the ledger
 ```
+
+## The golden check (`arborist diff`)
+- **What it compares:** the pipeline's golden set (`PIPELINE.compare(...)` in `pipeline/__init__.py`): the 4 consumer TSVs, the 3 combined tables and the 4 consumer OWLs. `--file NAME` picks others.
+- **Sides:** a run id (its published dir, then the published stage's artifact, then its other single-job artifacts), or `DIR[:DIR...]` searched by file name.
+- **Criterion:** row-identical. Without ignores, a file passes only if its bytes are identical. Otherwise the report lists header changes, rows only on one side (exact counts), the first differing row, row order, the final newline, and for TSVs the columns that differ between rows sharing a first-column value. Exit 1 on any difference.
+- **Ignores:** nothing is normalized. `--ignore-order` and `--ignore-lines REGEX` exist for differences Dan accepts, and every use is printed with counts.
+- **Noise:** `--twice TARGET` builds twice in fresh homes; `--twice-cmd 'CMD {dir}' --seed DIR` runs any command (the old code) twice, each in its own copy of DIR.
 
 ## The pipeline
 `arborist/pipeline/` declares the Arborist stages:

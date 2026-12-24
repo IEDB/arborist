@@ -15,6 +15,8 @@
   arborist gc --keep 4                delete stored outputs no kept run uses
   arborist ledger rebuild             rebuild state.db from the store and runs/
   arborist dashboard                  write the dashboard page
+  arborist diff RUN REF_DIR           row-level comparison of the golden set (exit 1 on any difference)
+  arborist diff --twice weekly --work DIR      build twice from scratch and compare (noise check)
 """
 
 import argparse
@@ -176,6 +178,32 @@ def cmd_dashboard(home, args):
   return 0
 
 
+def cmd_diff(home, args):
+  from . import diff
+  modes = [bool(args.left or args.right), bool(args.twice), bool(args.twice_cmd)]
+  if sum(modes) != 1:
+    raise RunError('give LEFT and RIGHT, or --twice TARGET, or --twice-cmd COMMAND')
+  if args.twice or args.twice_cmd:
+    if not args.work:
+      raise RunError('--twice and --twice-cmd need --work DIR (a fresh directory)')
+    if args.twice:
+      left, right = diff.twice(home, args.twice, args.work)
+    else:
+      if not args.seed:
+        raise RunError('--twice-cmd needs --seed DIR (copied once per run)')
+      left, right = diff.twice_cmd(args.twice_cmd, args.seed, args.work)
+  else:
+    if not (args.left and args.right):
+      raise RunError('give both LEFT and RIGHT')
+    left, right = diff.resolve_side(home, args.left), diff.resolve_side(home, args.right)
+  names = args.file or home.pipeline.compared
+  if not names:
+    raise RunError('this pipeline declares no compared files; name them with --file')
+  failed = diff.compare(left, right, names, ignores=args.ignore_lines, ignore_order=args.ignore_order,
+                        examples=args.examples, robot=args.robot)
+  return 1 if failed else 0
+
+
 def parser():
   p = argparse.ArgumentParser(prog='arborist', description=__doc__,
                               formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -237,6 +265,22 @@ def parser():
   r.add_argument('--keep', type=int, default=4, help='finished runs to keep per env (default 4)')
   r.add_argument('--dry-run', action='store_true')
   r.set_defaults(fn=cmd_gc)
+
+  r = sub.add_parser('diff', help='row-level comparison of two runs or directories (golden check)')
+  r.add_argument('left', nargs='?', help='run id, or DIR[:DIR...]')
+  r.add_argument('right', nargs='?', help='run id, or DIR[:DIR...]')
+  r.add_argument('--file', action='append', metavar='NAME', help="compare these files (default: the pipeline's golden set)")
+  r.add_argument('--ignore-order', action='store_true', help='accept the same rows in another order (reported)')
+  r.add_argument('--ignore-lines', action='append', default=[], metavar='REGEX',
+                 help='leave out lines matching REGEX (reported with counts)')
+  r.add_argument('--examples', type=int, default=5, help='example rows shown per side (default 5)')
+  r.add_argument('--robot', metavar='PATH', help='also run `robot diff` on OWL files that differ')
+  r.add_argument('--twice', metavar='TARGET', help='build TARGET twice in fresh homes under --work, then compare')
+  r.add_argument('--twice-cmd', metavar='COMMAND',
+                 help='run COMMAND twice, each in a fresh copy of --seed ({dir} = the copy), then compare')
+  r.add_argument('--seed', metavar='DIR')
+  r.add_argument('--work', metavar='DIR')
+  r.set_defaults(fn=cmd_diff)
   return p
 
 

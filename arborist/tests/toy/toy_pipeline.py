@@ -143,3 +143,6 @@ def gate(current, baseline, config):
   if prev and abs(now - prev) / prev >= 0.10:
     return 'RED', [f'TOTAL proteins {prev:g} -> {now:g}']
   return 'GREEN', []
+
+
+PIPELINE.compare('all.tsv', 'new.tsv')

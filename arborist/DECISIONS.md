@@ -60,6 +60,18 @@ Branch `rewrite/arborist-cli`. Design source: `~/reports/1209-arborist-oom/rewri
 - **`--species`** on `run` and `rerun`: restrict per-species stages to some species. Stages that need every species (combine) are listed as pending and not run.
 - **Resolvers see every value**, not just `auto`: they pick (newest readable IEDB snapshot) and refuse (an unreadable snapshot, with the readable list) at plan time, before anything runs.
 
+### Added after milestone 4 (task 37177, increment 2)
+
+- **SIGTERM is Ctrl-C.** `systemctl stop` (or `kill`) stops the running jobs, records the run as `interrupted` and exits 143. Before, the run stayed `running` and its jobs kept going.
+- **Plain `resume` continues any unfinished run:** failed, interrupted, or still marked `running` although its process is gone (SIGKILL, OOM, reboot). A run that really runs is refused by the lock, as a second `run` is.
+- **`tmp/` is cleared of everything** at the start of a run or resume, including job spec files a killed orchestrator left behind. Before, one leftover spec file made every later run crash.
+- **`arborist diff` is the golden check** (design increment 2). Criterion: row-identical (Dan, question 7).
+  - **Nothing is normalized.** A row is a line; quoting, line endings and the final newline count.
+  - **Ignores:** `--ignore-order` and `--ignore-lines REGEX` exist only for differences Dan accepts, and each use is printed with what it ignored.
+  - **The golden set is a pipeline declaration** (`PIPELINE.compare`): the 4 consumer TSVs (`epitope-mappings`, `_new`, `parent-proteins`, `source-parents`), the 3 combined tables (`all-peptide-assignments`, `all-source-data`, `all-species-data`) and the 4 consumer OWLs (`disease-tree`, `molecule-tree`, `molecule-tree-with-gene`, `subspecies-tree`). The design said "6 TSVs" without naming them; all 7 TSVs behind the consumer files are compared.
+  - **Noise:** `--twice` builds twice from scratch; `--twice-cmd` runs any command (the old code) twice on copies of a seed directory. A difference between two identical-input builds goes on the noise list Dan signs.
+  - **Memory:** one 16-byte digest per distinct row. It holds no file in memory, but scales with row count.
+
 ## Reporting and the dashboard
 
 17. **The gate is a pipeline function, run by the framework after the jobs, not a stage.**
@@ -111,7 +123,7 @@ Branch `rewrite/arborist-cli`. Design source: `~/reports/1209-arborist-oom/rewri
 - **ARC cache (changed behaviour):** today, a vertebrate's `arc-results.tsv` stays in the mutable species directory and is reused by the next run. Here it is not carried over, which is hidden state. A vertebrate whose slice changed reruns ARC. The cost of this has not been measured.
 
 ## Not built yet (needs a decision, dev access or real data)
-1. **Golden comparison.** Run `weekly` on dev against a frozen copy of the 12/08–09 build, with `proteome.source` = that build's species and `iedb.dump` = its IEDB tables. Then diff every export file (`robot diff` for OWL) and the metrics. Needs Dan's go: real data, dev disk.
+1. **Golden comparison on real data.** The tool exists (`arborist diff`, tested on fixtures). Still to do: run `weekly` on dev against a frozen copy of the 12/08–09 build, with `proteome.source` = that build's species and `iedb.dump` = its IEDB tables. Then `arborist diff` the run against that build, with `--robot` for the OWLs. Measure old-code noise with `--twice-cmd`. Dan brings the dev plan.
 2. **Publishing to another host** (dev → prod, and pepmatch-curation `.pepidx` sync). Local publish only, for now; `promote-to-prod.sh` remains the way to prod. Blocked on Dan's answer about prod's role (build vs serve-only).
 3. **Proteome selection report and skipped-proteome summary** (`report_proteomes.py`, `fetch-skipped.tsv`) in the run report.
 4. **`arborist watch`** (the UniProt release watch, today `ops/uniprot-cron/watch-release.py`).
