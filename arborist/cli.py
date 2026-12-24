@@ -5,7 +5,7 @@
   arborist run protein --no-deps      refuse to build anything upstream of protein
   arborist run weekly --force organism
   arborist run refresh --uniprot 2026_05
-  arborist resume [RUN]               continue a failed or interrupted run
+  arborist resume [RUN]               continue an unfinished run (failed, interrupted, or its process died)
   arborist rerun assign --species 9606
   arborist status                     what is running / last run / what is published
   arborist runs                       recent runs
@@ -20,12 +20,13 @@
 import argparse
 import json
 import os
+import signal
 import sys
 
 from .config import ConfigError, load
 from .ledger import rebuild
 from .plan import PlanError, format_plan, make_plan
-from .runner import Home, RunError, resume, start
+from .runner import Home, RunError, Stopped, raise_stopped, resume, start
 from .stage import DeclarationError
 
 
@@ -96,11 +97,11 @@ def cmd_status(home, args):
   if run is None:
     print('no runs yet')
   else:
-    status = run['status']
+    status, note = run['status'], ''
     if status == 'running' and not _alive(run['pid']):
-      status = 'stale (process gone; arborist resume)'
+      status, note = 'stale', '  (its process is gone: arborist resume)'
     print(f'{status.upper():<9}{run["id"]}  {run["env"]}  started {run["started"]}'
-          + (f'  ended {run["ended"]}' if run['ended'] else ''))
+          + (f'  ended {run["ended"]}' if run['ended'] else '') + note)
     stages = json.loads(run['manifest'])['stages']
     order = home.pipeline.order(stages)
     rows = ledger.q('SELECT stage, status, COUNT(*) n, SUM(seconds) s, MAX(peak_rss_kb) rss '
@@ -193,7 +194,7 @@ def parser():
   r.add_argument('--species', action='append', default=[], help='only these species (repeatable)')
   r.set_defaults(fn=cmd_run)
 
-  r = sub.add_parser('resume', help='continue a failed or interrupted run')
+  r = sub.add_parser('resume', help='continue an unfinished run (failed, interrupted, or its process died)')
   r.add_argument('run', nargs='?')
   r.set_defaults(fn=cmd_resume)
 
@@ -244,11 +245,16 @@ def main(argv=None):
   overrides = list(args.set)
   if getattr(args, 'uniprot', None):
     overrides.append(f'uniprot.release={args.uniprot}')
+  previous = signal.signal(signal.SIGTERM, raise_stopped)     # systemctl stop = Ctrl-C
   try:
     home = Home(load(args.config, overrides))
     return args.fn(home, args)
   except (ConfigError, DeclarationError, PlanError, RunError) as error:
     print(f'arborist: {error}', file=sys.stderr)
     return 2
+  except Stopped:
+    return 143
   except KeyboardInterrupt:
     return 130
+  finally:
+    signal.signal(signal.SIGTERM, previous)

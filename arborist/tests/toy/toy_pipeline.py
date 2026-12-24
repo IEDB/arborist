@@ -6,10 +6,13 @@ undeclared input on purpose.
 
 Test-only hooks live in the directory named by $TOY_CONTROL (real stages never
 read the environment): every executed job appends a line to executions.log,
-and a file `fail-<stage>-<item>` makes that job write a partial output and fail.
+a file `fail-<stage>-<item>` makes that job write a partial output and fail,
+and a file `hang-<stage>-<item>` makes it write its pid to `started-<stage>-<item>`
+and wait until it is killed.
 """
 
 import os
+import time
 from pathlib import Path
 
 from arborist.metrics import TOTAL, write_metrics
@@ -22,7 +25,12 @@ def _control(stage, item=None):
   control = Path(os.environ['TOY_CONTROL'])
   with open(control / 'executions.log', 'a') as handle:
     handle.write(f'{stage} {item or "-"}\n')
-  return (control / f'fail-{stage}-{item or "-"}').exists()
+  name = f'{stage}-{item or "-"}'
+  if (control / f'hang-{name}').exists():
+    (control / f'started-{name}').write_text(str(os.getpid()))
+    while True:
+      time.sleep(0.1)
+  return (control / f'fail-{name}').exists()
 
 
 @PIPELINE.stage(outputs=['taxa.tsv'], files=['source.taxa'], params=['source.snapshot'])

@@ -72,9 +72,13 @@ class Store:
     return path
 
   def clear_tmp(self):
-    """Remove leftovers of interrupted jobs. Call only while holding the run lock."""
+    """Remove leftovers of interrupted jobs: output and scratch directories, and the
+    job spec files a killed orchestrator never removed. Call only while holding the run lock."""
     for child in self.tmp.iterdir():
-      remove_tree(child)
+      if child.is_dir() and not child.is_symlink():
+        remove_tree(child)
+      else:
+        child.unlink()
 
   def commit(self, tmp_dir, stage, item, key):
     """Atomically move a finished output into place; return its file manifest."""

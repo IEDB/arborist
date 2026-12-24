@@ -29,6 +29,16 @@ class RunError(Exception):
   pass
 
 
+class Stopped(KeyboardInterrupt):
+  """SIGTERM (systemctl stop, kill): handled exactly like Ctrl-C. Running jobs are
+  stopped, the run is recorded as interrupted, and `arborist resume` continues it."""
+
+
+def raise_stopped(signum, frame):
+  """SIGTERM handler for the CLI process."""
+  raise Stopped()
+
+
 class Home:
   """Everything that lives under config.home."""
 
@@ -286,9 +296,12 @@ def start(home, target, kind=None, force=(), tags=(), out=print, no_deps=False, 
 
 
 def resume(home, run_id=None, out=print):
-  row = home.ledger.run(run_id) if run_id else home.ledger.latest_run(['failed', 'interrupted'])
+  """Continue RUN, or the latest run that did not finish: failed, interrupted, or still
+  marked running although its orchestrator died (killed, OOM, reboot). A run that is
+  really running is refused by the lock."""
+  row = home.ledger.run(run_id) if run_id else home.ledger.latest_run(['failed', 'interrupted', 'running'])
   if row is None:
-    raise RunError(f'no run {run_id!r}' if run_id else 'no failed or interrupted run to resume')
+    raise RunError(f'no run {run_id!r}' if run_id else 'no unfinished run to resume')
   if row['status'] == 'done':
     raise RunError(f'run {row["id"]} finished; nothing to resume')
   manifest = json.loads(row['manifest'])
