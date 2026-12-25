@@ -198,17 +198,18 @@ class Ledger:
 
 
 def rebuild(ledger, store, runs_dir):
-  """Recreate runs, jobs, artifacts and metrics from what is on disk.
+  """Recreate runs, jobs, artifacts, metrics, gate verdicts and publish pointers from disk.
 
   The store is the truth for artifacts (a directory there is complete by
-  construction); runs/<id>/manifest.json, result.json and jobs.jsonl are the
-  truth for run history. Publish records are not rebuilt here.
+  construction); runs/<id>/manifest.json, result.json, jobs.jsonl and gate.json
+  are the truth for run history; the published/<env>/latest and previous symlinks
+  are the truth for what is live. Events are not rebuilt (they live only here).
   """
   from .store import file_manifest
   from .metrics import load_metrics_file
 
   db = ledger.db
-  for table in ('runs', 'run_tags', 'jobs', 'artifacts', 'metrics'):
+  for table in ('runs', 'run_tags', 'jobs', 'artifacts', 'metrics', 'gates', 'published'):
     db.execute(f'DELETE FROM {table}')
 
   built = {}       # key -> the jobs.jsonl record that built it
@@ -225,6 +226,10 @@ def rebuild(ledger, store, runs_dir):
       json.dumps(manifest)))
     for tag in manifest.get('tags', []):
       db.execute('INSERT OR IGNORE INTO run_tags VALUES (?,?)', (manifest['id'], tag))
+    gate_path = run_dir / 'gate.json'
+    if gate_path.is_file():
+      gate = json.loads(gate_path.read_text())
+      ledger.set_gate(manifest['id'], gate['baseline'], gate['level'], gate['findings'])
     jobs_path = run_dir / 'jobs.jsonl'
     if jobs_path.is_file():
       for line in jobs_path.read_text().splitlines():
@@ -255,5 +260,12 @@ def rebuild(ledger, store, runs_dir):
       path = store.path(rec['stage'], rec['item'], rec['key']) / 'metrics.tsv'
       if path.is_file():
         metrics += load_metrics_file(ledger, run_id, path)
-  return {'runs': run_count, 'jobs': len(job_rows),
-          'artifacts': artifacts, 'metric rows': metrics}
+
+  pointers = 0
+  published = Path(runs_dir).parent / 'published'
+  for link in sorted(published.glob('*/*')) if published.is_dir() else ():
+    if link.name in ('latest', 'previous') and link.is_symlink():
+      ledger.set_published(link.parent.name, link.name, link.resolve().name)
+      pointers += 1
+  return {'runs': run_count, 'jobs': len(job_rows), 'artifacts': artifacts, 'metric rows': metrics,
+          'gates': db.execute('SELECT COUNT(*) FROM gates').fetchone()[0], 'publish pointers': pointers}

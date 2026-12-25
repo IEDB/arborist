@@ -337,7 +337,9 @@ def run_gate(home, run_id):
   level, findings = gate_fn(current, baseline, home.config)
   if level not in ('GREEN', 'YELLOW', 'ORANGE', 'RED'):
     raise RunError(f'gate returned level {level!r}; expected GREEN, YELLOW, ORANGE or RED')
-  ledger.set_gate(run_id, baseline_id if baseline is not None else None, level, list(findings))
+  verdict = {'baseline': baseline_id if baseline is not None else None, 'level': level, 'findings': list(findings)}
+  ledger.set_gate(run_id, verdict['baseline'], level, verdict['findings'])
+  (home.runs / run_id / 'gate.json').write_text(json.dumps(verdict, indent=2))   # for ledger rebuild
   return level
 
 

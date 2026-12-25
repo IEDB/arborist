@@ -30,7 +30,7 @@ Branch `rewrite/arborist-cli`. Design source: `~/reports/1209-arborist-oom/rewri
    - **Consequence:** `home/` must be one filesystem; `tmp/` is cleared at the start of every run, under the run lock.
 8. **One SQLite ledger (`home/state.db`)** holds runs, jobs, artifacts (file list, sizes, sha256, code, params, inputs), metrics, published pointers and events.
    - **Why:** one place for status, reports and the dashboard.
-   - **Consequence:** "in place" = ledger row for the key, plus the directory exists, plus file sizes match. No hashing at check time. `arborist ledger rebuild` restores it from the store and `runs/<id>/{manifest.json,result.json,jobs.jsonl}`.
+   - **Consequence:** "in place" = ledger row for the key, plus the directory exists, plus file sizes match. No hashing at check time. `arborist ledger rebuild` restores it from the store, `runs/<id>/{manifest.json,result.json,jobs.jsonl,gate.json}` and the `published/<env>/{latest,previous}` symlinks; only events are lost.
 9. **One child process per job** (`python -m arborist.job SPEC`).
    - **Why:** isolation (a crash or OOM kills one job, not the orchestrator), one log per job, and kernel-measured peak RSS via `wait4`.
    - **Consequence:** small per-job start-up cost. Peak RSS is the job's process tree as reported by the kernel for that child.

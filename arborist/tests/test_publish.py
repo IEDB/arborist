@@ -87,3 +87,21 @@ def test_gc_keeps_what_kept_runs_and_publishes_use(ws):
   code, out = ws.cli('run', 'weekly', '--check')
   assert 'BUILD' not in out                                     # the latest run is intact
   assert (ws.home / 'published' / 'test' / 'latest' / 'all.tsv').exists()   # published is intact
+
+
+def test_ledger_rebuild_restores_gates_and_what_is_published(ws):
+  assert ws.cli('run', 'weekly')[0] == 0
+  first = _runs(ws)[-1]
+  assert ws.cli('publish', first, '--to', 'test')[0] == 0
+  taxa = ws.root / 'taxa.tsv'
+  taxa.write_text('\n'.join(taxa.read_text().splitlines()[:-1]) + '\n')      # RED
+  assert ws.cli('run', 'weekly')[0] == 0
+  second = _runs(ws)[-1]
+  before = ws.cli('status')[1]
+  for name in ('state.db', 'state.db-wal', 'state.db-shm'):
+    (ws.home / name).unlink(missing_ok=True)
+  code, out = ws.cli('ledger', 'rebuild')
+  assert code == 0 and 'gates 2' in out and 'publish pointers 1' in out, out
+  assert ws.cli('status')[1] == before                                       # published/test/latest is back
+  code, out = ws.cli('publish', second, '--to', 'test')                       # the RED verdict survived
+  assert code == 2 and 'gate is RED' in out
