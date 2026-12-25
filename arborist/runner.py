@@ -84,6 +84,16 @@ def _git_sha(root):
     return None
 
 
+def exit_text(code):
+  """'exit status 1', or 'killed by SIGILL' for a job a signal ended (no traceback of its own)."""
+  if code < 0:
+    try:
+      return f'killed by {signal.Signals(-code).name}'
+    except ValueError:
+      return f'killed by signal {-code}'
+  return f'exit status {code}'
+
+
 def _log_tail(path, lines=20):
   try:
     return '\n'.join(Path(path).read_text(errors='replace').splitlines()[-lines:])
@@ -189,9 +199,8 @@ class Run:
       self._record(job, status='built', ended=now(), seconds=seconds, peak_rss_kb=peak)
       return True
     remove_tree(task['tmp'])
-    error = _log_tail(task['log'])
-    self._record(job, status='failed', ended=now(), seconds=seconds, peak_rss_kb=peak,
-                 error=error or f'exit status {status}')
+    error = f'{_log_tail(task["log"])}\n{exit_text(status)}'.strip()   # last: the report shows the last lines
+    self._record(job, status='failed', ended=now(), seconds=seconds, peak_rss_kb=peak, error=error)
     return False
 
   def execute(self):
@@ -266,7 +275,7 @@ class Run:
           else:
             state[job.id] = 'failed'
             failed.append(job)
-            self.out(f'  FAILED  {label}  (exit {code}; log {task["log"]})')
+            self.out(f'  FAILED  {label}  ({exit_text(code)}; log {task["log"]})')
           if all(state[j.id] in ('done', 'failed') for j in plan.jobs.values() if j.stage == job.stage):
             self._live_report()                 # a stage finished: the report is live during the run
         if not finished:

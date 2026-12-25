@@ -7,6 +7,7 @@ failure whose traceback is in the job log.
 """
 
 import ctypes
+import faulthandler
 import json
 import os
 import shutil
@@ -39,6 +40,7 @@ def follow_orchestrator(orchestrator_pid):
 
 
 def main(spec_path):
+  faulthandler.enable()          # a crash in native code (SIGSEGV, SIGILL, SIGABRT) leaves its Python stack in the log
   spec = json.loads(Path(spec_path).read_text())
   follow_orchestrator(spec['orchestrator'])
   pipeline = load_pipeline(spec['pipeline'], spec['pipeline_path'])

@@ -30,6 +30,8 @@ def _control(stage, item=None):
     (control / f'started-{name}').write_text(str(os.getpid()))
     while True:
       time.sleep(0.1)
+  if (control / f'crash-{name}').exists():
+    os.abort()                         # dies by a signal, as a native crash would
   return (control / f'fail-{name}').exists()
 
 

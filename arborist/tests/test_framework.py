@@ -262,3 +262,14 @@ def test_an_incomplete_output_is_retried_until_an_attempt_is_complete(ws):
   ws.reset_executions()
   code, out = ws.cli('run', 'weekly', '--check')         # complete now: no more retries
   assert 'BUILD' not in out, out
+
+
+def test_a_job_killed_by_a_signal_says_so_with_its_python_stack(ws):
+  """Golden run on dev: assign [7959] died after 2 s with nothing in its log."""
+  (ws.control / 'crash-assign-10090').write_text('')
+  code, out = ws.cli('run', 'weekly')
+  assert code == 1 and 'FAILED  assign [10090]  (killed by SIGABRT; log ' in out, out
+  log = next((ws.home / 'runs').glob('*/log/assign/10090.log')).read_text()
+  assert 'Fatal Python error: Aborted' in log and 'toy_pipeline.py' in log
+  assert '  killed by SIGABRT\n  log ' in out                  # the failure summary
+  assert 'killed by SIGABRT' in next((ws.home / 'runs').glob('*/report.html')).read_text()
