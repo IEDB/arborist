@@ -69,11 +69,13 @@ def _sqlite2tsv(db, sql, path):
 
 
 def _cut(src_gz, dest, columns=(0, 1, 12, 14, 24)):
-  """`zcat structure.tsv.gz | cut -f1,2,13,15,25`"""
-  with gzip.open(src_gz, 'rt', newline='', encoding='utf-8') as fin, open(dest, 'w', newline='') as fout:
+  """`zcat structure.tsv.gz | cut -f1,2,13,15,25`, on bytes as cut does: the IEDB
+  structure table is not all UTF-8 (dev, iedb_query_20261129: a 0xe7 byte), and the
+  columns that are cut away must not matter."""
+  with gzip.open(src_gz, 'rb') as fin, open(dest, 'wb') as fout:
     for line in fin:
-      fields = line.rstrip('\n').split('\t')
-      fout.write('\t'.join(fields[i] for i in columns if i < len(fields)) + '\n')
+      fields = line.rstrip(b'\n').split(b'\t')
+      fout.write(b'\t'.join(fields[i] for i in columns if i < len(fields)) + b'\n')
 
 
 def _map_structure_ids():

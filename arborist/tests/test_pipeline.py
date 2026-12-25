@@ -209,3 +209,17 @@ def test_weekly_end_to_end_then_publish(real):
   code, out = real('report', run_id)
   assert 'proteomes\n  5 species: 2 with a proteome, 3 empty, 0 with skipped UniProt fetches' in out, out
   assert '\nslowest jobs\n' in out
+
+
+def test_structure_cut_matches_coreutils_cut_on_non_utf8_bytes(tmp_path):
+  """dev's structure.tsv.gz has non-UTF-8 bytes (0xe7) in columns the Makefile cuts away."""
+  import subprocess
+  from arborist.pipeline.iedb_tables import _cut
+  rows = [b'\t'.join([b'1', b'PEPTIDE', b'caf\xe7 au lait'] + [b'x%d' % i for i in range(4, 26)]),
+          b'2\tSHORT', b'no tabs at all', b'\t'.join([b'3', b'SEQ'] + [b'\xff\xfe'] * 23)]
+  src = tmp_path / 'structure.tsv.gz'
+  with gzip.open(src, 'wb') as handle:
+    handle.write(b'\n'.join(rows) + b'\n')
+  _cut(src, tmp_path / 'ours.tsv')
+  expected = subprocess.run(f'zcat {src} | cut -f1,2,13,15,25', shell=True, capture_output=True, check=True).stdout
+  assert (tmp_path / 'ours.tsv').read_bytes() == expected
