@@ -206,3 +206,6 @@ def test_weekly_end_to_end_then_publish(real):
   code, out = real('diff', run_id, str(reference))
   assert code == 1 and 'DIFFERENT    source-parents.tsv' in out
   assert "on 'Source ID'; columns that differ: Parent Protein Gene (1)" in out
+  code, out = real('report', run_id)
+  assert 'proteomes\n  5 species: 2 with a proteome, 3 empty, 0 with skipped UniProt fetches' in out, out
+  assert '\nslowest jobs\n' in out

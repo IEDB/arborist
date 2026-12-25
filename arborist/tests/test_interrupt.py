@@ -56,6 +56,8 @@ def test_a_killed_orchestrator_run_is_resumed_by_plain_resume(ws):
 
 def test_sigterm_stops_the_jobs_and_marks_the_run_interrupted(ws):
   proc, job = _start_hanging_run(ws)
+  (report,) = (ws.home / 'runs').glob('*/report.html')                  # live: written as stages finish
+  assert '<span class="v RUNNING">RUNNING</span>' in report.read_text()
   proc.send_signal(signal.SIGTERM)
   out, _ = proc.communicate(timeout=60)
   assert proc.returncode == 143, out

@@ -69,7 +69,13 @@ def collect(home, run_id):
   gate = ledger.gate(run_id)
   failures = [dict(r) for r in ledger.q("SELECT * FROM jobs WHERE run_id=? AND status='failed'", run_id)]
 
-  if run['status'] != 'done':
+  if run['status'] == 'running':
+    counts = {r['status']: r['n']
+              for r in ledger.q('SELECT status, COUNT(*) n FROM jobs WHERE run_id=? GROUP BY status', run_id)}
+    level = 'RUNNING'
+    reason = 'running: ' + ', '.join(f'{n} {s}' for s, n in sorted(counts.items())) + (
+      f' (failed so far: {failures[0]["stage"]})' if failures else '')
+  elif run['status'] != 'done':
     level = 'RED'
     if failures:
       f = failures[0]
@@ -103,13 +109,40 @@ def collect(home, run_id):
                           'sha256': sha, 'path': str(path / rel)})
 
   published = {r['env'] + '/' + r['slot']: r['run_id'] for r in ledger.published()}
+  slowest = [dict(r) for r in ledger.q(
+    "SELECT stage, item, seconds, peak_rss_kb FROM jobs WHERE run_id=? AND status='built' AND item<>'' "
+    'ORDER BY seconds DESC LIMIT 10', run_id)]
   return {
     'run': dict(run), 'manifest': manifest, 'tags': ledger.tags(run_id),
     'level': level, 'reason': reason, 'gate': gate, 'baseline': baseline_id, 'note': note,
     'stages': _stages(home, run_id, order), 'totals': totals, 'changes': changes[:20],
-    'failures': failures, 'outputs': outputs, 'published': published,
+    'failures': failures, 'outputs': outputs, 'published': published, 'slowest': slowest,
+    'sections': _sections(home, run_id, baseline_id),
     'duration': seconds_between(run['started'], run['ended']),
   }
+
+
+def _artifacts(home, run_id, stage):
+  """{item: artifact directory} of `stage` in a run ('' for a single job)."""
+  if not run_id:
+    return {}
+  rows = home.ledger.q("SELECT item, key FROM jobs WHERE run_id=? AND stage=? AND status IN ('built','reused')",
+                       run_id, stage)
+  return {r['item']: home.store.path(stage, r['item'] or None, r['key']) for r in rows}
+
+
+def _sections(home, run_id, baseline_id):
+  """The pipeline's own report sections: [(title, lines)]. A section that fails says so
+  in the report instead of taking the whole report down."""
+  result = []
+  for title, fn in home.pipeline.sections.items():
+    try:
+      lines = fn(lambda run, stage: _artifacts(home, run, stage), run_id, baseline_id)
+    except Exception as error:
+      lines = [f'(section not available: {type(error).__name__}: {error})']
+    if lines:
+      result.append((title, lines))
+  return result
 
 
 def subject(data):
@@ -169,6 +202,12 @@ def text_report(home, run_id, data=None):
     lines += [f'  log    {f["log"]}', f'  next   arborist resume {run["id"]}']
   if d['published']:
     lines += ['', 'published  ' + '   '.join(f'{k}: {v}' for k, v in sorted(d['published'].items()))]
+  for title, section in d['sections']:
+    lines += ['', title.lower()] + [f'  {line}' for line in section]
+  if d['slowest']:
+    lines += ['', 'slowest jobs'] + [f'  {_dur(j["seconds"]):>8}  {j["stage"]} [{j["item"]}]'
+                                     + (f'  peak {j["peak_rss_kb"] / 1024:,.0f} MiB' if j['peak_rss_kb'] else '')
+                                     for j in d['slowest']]
   return '\n'.join(lines)
 
 
@@ -176,7 +215,7 @@ CSS = """
 body{font:14px/1.45 system-ui,sans-serif;margin:24px;max-width:1100px;color:#222}
 h1{font-size:20px;margin:0 0 4px} h2{font-size:16px;margin:22px 0 6px}
 .v{display:inline-block;padding:2px 10px;border-radius:4px;color:#fff;font-weight:600}
-.GREEN{background:#2e7d32}.YELLOW{background:#b38600}.ORANGE{background:#e65100}.RED{background:#c62828}
+.RUNNING{background:#1565c0}.GREEN{background:#2e7d32}.YELLOW{background:#b38600}.ORANGE{background:#e65100}.RED{background:#c62828}
 table{border-collapse:collapse;width:100%} td,th{padding:3px 8px;border-bottom:1px solid #e3e3e3;text-align:left}
 th{background:#f5f5f5} td.n{text-align:right;font-variant-numeric:tabular-nums}
 .muted{color:#777} pre{background:#f7f7f7;padding:8px;overflow:auto} .warn{color:#c62828;font-weight:600}
@@ -250,6 +289,12 @@ def html_report(home, run_id, data=None):
   if d['published']:
     parts += ['<h2>Published</h2>',
               _table(['where', 'run'], [[_e(k), _e(v)] for k, v in sorted(d['published'].items())])]
+  for title, section in d['sections']:
+    parts += [f'<h2>{_e(title)}</h2>', '<pre>' + _e('\n'.join(section)) + '</pre>']
+  if d['slowest']:
+    rows = [[_e(j['stage']), _e(j['item']), _e(_dur(j['seconds'])),
+             _e(f'{j["peak_rss_kb"] / 1024:,.0f} MiB' if j['peak_rss_kb'] else '-')] for j in d['slowest']]
+    parts += ['<h2>Slowest jobs</h2>', _table(['stage', 'item', 'time', 'peak RSS'], rows, (2, 3))]
   return '\n'.join(parts) + '\n'
 
 

@@ -13,8 +13,10 @@ proteome.source:
              a golden copy): no network, nothing recomputed
 """
 
+import csv
 import json
 import shutil
+from collections import Counter
 from pathlib import Path
 
 from . import PIPELINE
@@ -56,3 +58,42 @@ def proteome(ctx):
   for name in SELECTION_FILES:
     if (build / 'species' / ctx.item / name).is_file():
       shutil.copyfile(build / 'species' / ctx.item / name, out / name)
+
+
+def _selections(paths):
+  """{species: {upid, type, empty, skipped}} from proteome artifacts."""
+  result = {}
+  for item, path in paths.items():
+    species = path / 'species'
+    fasta, data = species / 'proteome.fasta', species / 'species-data.tsv'
+    row = {}
+    if data.is_file():
+      with open(data, newline='') as handle:
+        row = next(csv.DictReader(handle, delimiter='\t'), None) or {}
+    result[item] = {'upid': row.get('Proteome ID', ''), 'type': row.get('Proteome Type', ''),
+                    'empty': not fasta.is_file() or fasta.stat().st_size == 0,
+                    'skipped': (species / 'fetch-skipped.tsv').is_file()}
+  return result
+
+
+@PIPELINE.section('Proteomes')
+def proteome_section(artifacts, run_id, baseline_id):
+  """Selections in this run, and what changed against the baseline run (design §5.4)."""
+  now = _selections(artifacts(run_id, 'proteome'))
+  if not now:
+    return []
+  selected = [s for s in now.values() if not s['empty']]
+  lines = [f'{len(now):,} species: {len(selected):,} with a proteome, {len(now) - len(selected):,} empty, '
+           f'{sum(s["skipped"] for s in now.values()):,} with skipped UniProt fetches']
+  lines += [f'  {kind}: {n:,}' for kind, n in Counter(s['type'] or '(no type)' for s in selected).most_common()]
+  before = _selections(artifacts(baseline_id, 'proteome')) if baseline_id else {}
+  if before:
+    both = now.keys() & before.keys()
+    flips = sorted((i for i in both if now[i]['upid'] != before[i]['upid']), key=int)
+    lost = sorted((i for i in both if now[i]['empty'] and not before[i]['empty']), key=int)
+    lines.append(f'vs {baseline_id}: {len(flips):,} proteome changes, {len(lost):,} species lost their proteome, '
+                 f'{len(now.keys() - before.keys()):,} new species, {len(before.keys() - now.keys()):,} gone')
+    lines += [f'  {i}: {before[i]["upid"] or "-"} -> {now[i]["upid"] or "-"}' for i in flips[:20]]
+    if lost:
+      lines.append('  lost: ' + ', '.join(lost[:30]) + (' …' if len(lost) > 30 else ''))
+  return lines

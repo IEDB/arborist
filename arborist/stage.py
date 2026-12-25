@@ -70,6 +70,7 @@ class Pipeline:
   publish_fn: object = None       # fn(new_dir, previous_dir_or_None): files derived at publish time
   compared: tuple = ()            # file names `arborist diff` compares by default (the golden set)
   unordered: tuple = ()           # of those, files compared as multisets of rows (order not compared)
+  sections: dict = field(default_factory=dict)   # report title -> fn(artifacts, run_id, baseline_id) -> lines
 
   def stage(self, *, inputs=(), outputs=(), params=(), files=(), secrets=(), hints=(), per=None,
             split=None, mem_gb=1.0, threads=1, code=(), version=None, metrics=False, name=None):
@@ -113,6 +114,14 @@ class Pipeline:
       raise DeclarationError(f'unordered files are not among the compared files: {", ".join(stray)}')
     self.compared = tuple(names)
     self.unordered = tuple(unordered)
+
+  def section(self, title):
+    """Declare a report section: fn(artifacts, run_id, baseline_id) -> list of lines, where
+    artifacts(run_id, stage) gives {item: artifact directory} of that stage in that run."""
+    def register(fn):
+      self.sections[title] = fn
+      return fn
+    return register
 
   def metric(self, name, label):
     """Human label for a metric name, used by reports and the dashboard."""

@@ -117,6 +117,13 @@ class Run:
       with open(self.dir / 'jobs.jsonl', 'a') as handle:
         handle.write(json.dumps(row) + '\n')
 
+  def _live_report(self):
+    from .report import write_report
+    try:
+      write_report(self.home, self.id)
+    except Exception as error:                # a report problem never stops the run
+      self.out(f'warning: report not written: {error}')
+
   def _load_metrics(self, job):
     if self.home.pipeline.stages[job.stage].metrics:
       from .metrics import load_metrics_file
@@ -250,6 +257,8 @@ class Run:
             state[job.id] = 'failed'
             failed.append(job)
             self.out(f'  FAILED  {label}  (exit {code}; log {task["log"]})')
+          if all(state[j.id] in ('done', 'failed') for j in plan.jobs.values() if j.stage == job.stage):
+            self._live_report()                 # a stage finished: the report is live during the run
         if not finished:
           time.sleep(0.05)
     except KeyboardInterrupt:
