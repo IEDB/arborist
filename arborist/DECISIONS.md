@@ -74,6 +74,9 @@ Branch `rewrite/arborist-cli`. Design source: `~/reports/1209-arborist-oom/rewri
   - **Golden criterion (Dan, 2026-12-24):** the four files whose row order today's code does not keep stable (`all-peptide-assignments`, `epitope-mappings`, `source-parents`, `parent-proteins`) are declared `unordered` in `PIPELINE.compare` and compared as multisets; the diff output names them. `epitope-mappings_new.tsv` stays byte-exact (the stricter choice; a difference there is listed for Dan).
   - **`--previous DIR`** derives publish-time files for an unpublished run with the pipeline's own publish function, in a temporary directory removed after the comparison.
 - **Prod is refused in code** (`arborist/safety.py`, Dan 2026-12-25): a config with `env = "prod"` does not load; `publish`/`rollback` refuse `prod`; remote targets must be the dev host and outside dev's live tree.
+- **Memory budgets from measurement:** the scheduler reserves max(declared `mem_gb`, 1.25 × the highest peak RSS this stage and item ever reached). A species that once peaked high (human) is not started beside jobs the budget cannot hold; the reservation is recorded per job.
+- **Retry of incomplete outputs:** a stage may declare `retry=fn(output dir)`; proteome uses it for `fetch-skipped.tsv`, so a selection with a skipped UniProt fetch is redone by the next run, as main's assign does.
+- **Jobs follow their orchestrator:** each job arms PR_SET_PDEATHSIG and stops its process group when the orchestrator dies or stops it, so no orphan keeps writing after a SIGKILL or an OOM kill.
 
 ## Reporting and the dashboard
 

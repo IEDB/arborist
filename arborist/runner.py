@@ -147,7 +147,7 @@ class Run:
       'orchestrator': os.getpid(),
     }
 
-  def _launch(self, job):
+  def _launch(self, job, need):
     tmp = self.home.store.new_tmp()
     spec_path = tmp.parent / f'{tmp.name}.json'
     spec_path.write_text(json.dumps(self._spec(job, tmp)))
@@ -162,9 +162,19 @@ class Run:
                               stdout=handle, stderr=subprocess.STDOUT, env=env,
                               start_new_session=True)
     started = time.monotonic()
-    self._record(job, status='running', reason=job.reason, started=now(), log=str(log),
-                 mem_gb=self.home.pipeline.stages[job.stage].mem_gb)
-    return {'job': job, 'proc': proc, 'tmp': tmp, 'spec': spec_path, 'log': log, 't0': started}
+    self._record(job, status='running', reason=job.reason, started=now(), log=str(log), mem_gb=need)
+    return {'job': job, 'proc': proc, 'tmp': tmp, 'spec': spec_path, 'log': log, 't0': started, 'need': need}
+
+  def _need(self, job):
+    """Memory to reserve for a job (GiB): its stage's declared mem_gb, or more if this stage
+    and item ever peaked higher (any earlier run, failed ones too), with a quarter on top.
+    So the first runs set the budgets from measurement, and a large species such as human
+    is not started next to others the memory budget cannot hold."""
+    declared = self.home.pipeline.stages[job.stage].mem_gb
+    row = self.home.ledger.one('SELECT MAX(peak_rss_kb) kb FROM jobs WHERE stage=? AND item=?',
+                               job.stage, job.item or '')
+    measured = row['kb'] * 1.25 / 1048576 if row and row['kb'] else 0
+    return round(max(declared, measured), 2)
 
   def _finish(self, task, status, rusage):
     job = task['job']
@@ -220,11 +230,11 @@ class Run:
           ready = [j for j in plan.jobs.values()
                    if state[j.id] == 'todo' and all(state.get(d) == 'done' for d in j.deps)]
           for job in ready:
-            in_use = sum(pipeline.stages[t['job'].stage].mem_gb for t in running.values())
-            need = pipeline.stages[job.stage].mem_gb
+            in_use = sum(t['need'] for t in running.values())
+            need = self._need(job)
             if len(running) >= config.workers or (running and in_use + need > budget):
               break
-            task = self._launch(job)
+            task = self._launch(job, need)
             running[task['proc'].pid] = task
             state[job.id] = 'running'
             label = job.stage + (f' [{job.item}]' if job.item else '')

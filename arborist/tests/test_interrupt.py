@@ -5,6 +5,7 @@ so it can be signalled like a real run; proteome [10090] hangs until it is kille
 import json
 import signal
 import sqlite3
+import time
 
 from conftest import alive, wait_gone
 
@@ -89,3 +90,25 @@ def test_a_second_run_is_refused_while_one_runs(ws):
     proc.send_signal(signal.SIGTERM)
     proc.communicate(timeout=60)
   assert len(list((ws.home / 'runs').iterdir())) == 1
+
+
+def test_a_job_that_once_peaked_high_runs_alone(ws):
+  """Budgets come from measurement: proteome [9606] once peaked at 3.5 GiB, so with a 4 GiB
+  budget no other job may start beside it, although its stage declares 1 GiB."""
+  assert ws.cli('run', 'weekly')[0] == 0
+  db = sqlite3.connect(ws.home / 'state.db')
+  db.execute("UPDATE jobs SET peak_rss_kb=? WHERE stage='proteome' AND item='9606'", (int(3.5 * 1048576),))
+  db.commit()
+  ws.hang('proteome', '9606')
+  ws.reset_executions()
+  proc = ws.spawn('run', 'weekly', '--force', 'proteome')
+  try:
+    ws.wait_started('proteome', '9606')
+    time.sleep(1)
+    assert [e for e in ws.executions() if e.startswith('proteome')] == ['proteome 9606']
+  finally:
+    proc.send_signal(signal.SIGTERM)
+    proc.communicate(timeout=60)
+  reserved = db.execute("SELECT mem_gb FROM jobs WHERE stage='proteome' AND item='9606' AND run_id="
+                        "(SELECT id FROM runs ORDER BY rowid DESC LIMIT 1)").fetchone()[0]
+  assert reserved == 4.38
