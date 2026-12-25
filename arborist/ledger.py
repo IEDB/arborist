@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS fingerprints (
   path TEXT PRIMARY KEY, size INTEGER, mtime_ns INTEGER, sha256 TEXT);
 CREATE TABLE IF NOT EXISTS gates (
   run_id TEXT PRIMARY KEY, baseline TEXT, level TEXT, findings TEXT, at TEXT);
+CREATE TABLE IF NOT EXISTS watch (
+  name TEXT PRIMARY KEY, state TEXT, at TEXT);
 """
 
 NO_ITEM = ''
@@ -173,6 +175,14 @@ class Ledger:
 
   def event(self, run_id, kind, detail):
     self.db.execute('INSERT INTO events VALUES (?,?,?,?)', (now(), run_id, kind, detail))
+
+  # watches (the UniProt release watch keeps its state here) ----------
+  def watch_state(self, name):
+    row = self.one('SELECT state FROM watch WHERE name=?', name)
+    return json.loads(row['state']) if row else {}
+
+  def set_watch_state(self, name, state):
+    self.db.execute('INSERT OR REPLACE INTO watch VALUES (?,?,?)', (name, json.dumps(state, sort_keys=True), now()))
 
   # file fingerprints (content hash of external input files, cached by size+mtime)
   def fingerprint(self, path, compute):

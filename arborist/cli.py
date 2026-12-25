@@ -127,6 +127,10 @@ def cmd_status(home, args):
   pubs = ledger.published()
   if pubs:
     print('published  ' + '   '.join(f'{p["env"]}/{p["slot"]}: {p["run_id"]}' for p in pubs))
+  from .watch import describe
+  line = describe(home)
+  if line:
+    print(f'watch      {line}')
   return 0
 
 
@@ -187,6 +191,11 @@ def cmd_dashboard(home, args):
   from .dashboard import write_dashboard
   print(write_dashboard(home, limit=args.limit))
   return 0
+
+
+def cmd_watch(home, args):
+  from .watch import watch
+  return watch(home, stability_hours=args.stability_hours, notify=not args.no_notify)
 
 
 def cmd_diff(home, args):
@@ -284,6 +293,12 @@ def parser():
   r = sub.add_parser('dashboard', help='write home/dashboard/index.html (runs and trends)')
   r.add_argument('--limit', type=int, default=30)
   r.set_defaults(fn=cmd_dashboard)
+
+  r = sub.add_parser('watch', help='poll UniProt once: is there a new, settled release? (builds nothing)')
+  r.add_argument('--stability-hours', type=int, default=48,
+                 help='how long a new release must hold before it counts (default 48)')
+  r.add_argument('--no-notify', action='store_true', help='no mail; print and record only')
+  r.set_defaults(fn=cmd_watch)
 
   r = sub.add_parser('gc', help='delete stored outputs that no kept run uses')
   r.add_argument('--keep', type=int, default=4, help='finished runs to keep per env (default 4)')
