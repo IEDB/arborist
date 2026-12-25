@@ -127,7 +127,7 @@ Branch `rewrite/arborist-cli`. Design source: `~/reports/1209-arborist-oom/rewri
 
 ## Not built yet (needs a decision, dev access or real data)
 1. **Golden comparison on real data.** The tool exists (`arborist diff`, tested on fixtures). Still to do: run `weekly` on dev against a frozen copy of the 12/08–09 build, with `proteome.source` = that build's species and `iedb.dump` = its IEDB tables. Then `arborist diff` the run against that build, with `--robot` for the OWLs. Measure old-code noise with `--twice-cmd`. Dan brings the dev plan.
-2. **Publishing to another host** (dev → prod, and pepmatch-curation `.pepidx` sync). Local publish only, for now; `promote-to-prod.sh` remains the way to prod. Blocked on Dan's answer about prod's role (build vs serve-only).
+2. **Publishing to prod, and the pepmatch-curation `.pepidx` sync.** `publish --remote` exists (arborist/remote.py: rsync over ssh hard-linked against the live run, sha256 checked on the remote, atomic `latest`/`previous` switch, `rollback --remote`), but `safety.py` allows only the dev host and refuses dev's live tree: prod is out of scope (Dan, 2026-12-25). `promote-to-prod.sh` stays the way to prod.
 3. **Proteome selection report and skipped-proteome summary** (`report_proteomes.py`, `fetch-skipped.tsv`) in the run report.
 4. **`arborist watch`** (the UniProt release watch, today `ops/uniprot-cron/watch-release.py`).
 5. **Install:** service account, `/etc/arborist/dev.toml`, and the systemd unit in `arborist/ops/` (root, once), plus the nginx root pointing at `published/<env>/latest`.

@@ -150,13 +150,23 @@ def cmd_report(home, args):
 
 def cmd_publish(home, args):
   from .publish import publish
+  if args.remote:
+    from .safety import remote_target
+    remote_target(args.remote)               # refuse a bad target before anything is published
   publish(home, args.run, args.to, approve=args.approve)
+  if args.remote:
+    from .remote import push
+    push(home, args.run, args.to, args.remote)
   return 0
 
 
 def cmd_rollback(home, args):
-  from .publish import rollback
-  rollback(home, args.env)
+  if args.remote:
+    from .remote import rollback
+    rollback(home, args.env, args.remote)
+  else:
+    from .publish import rollback
+    rollback(home, args.env)
   return 0
 
 
@@ -258,10 +268,13 @@ def parser():
   r.add_argument('run')
   r.add_argument('--to', required=True, choices=['dev', 'prod', 'test'])
   r.add_argument('--approve', action='store_true', help='publish although the gate is not green')
+  r.add_argument('--remote', metavar='[USER@]HOST:/ROOT',
+                 help='also put the run live under ROOT/<env>/ on that host (dev only), sha256-verified')
   r.set_defaults(fn=cmd_publish)
 
   r = sub.add_parser('rollback', help='point published/latest back to previous')
   r.add_argument('env', choices=['dev', 'prod', 'test'])
+  r.add_argument('--remote', metavar='[USER@]HOST:/ROOT', help='roll back that host instead of this one')
   r.set_defaults(fn=cmd_rollback)
 
   r = sub.add_parser('ledger', help='ledger maintenance')

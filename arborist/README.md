@@ -13,6 +13,7 @@ python -m arborist --config dev.toml run assign --species 9606 --species 1773
 python -m arborist --config dev.toml report                 # verdict, stages, memory, metrics vs baseline, outputs
 python -m arborist --config dev.toml publish RUN --to dev   # gate must be GREEN, or --approve
 python -m arborist --config dev.toml rollback dev
+python -m arborist --config test.toml publish RUN --to test --remote dmarrama@arborist-dev:/home/dmarrama/arborist-published   # dev host only
 python -m arborist --config dev.toml dashboard              # home/dashboard/index.html
 python -m arborist --config dev.toml gc --keep 4            # delete stored outputs no kept run uses
 python -m arborist --config dev.toml diff RUN /mnt/golden/proteins:/mnt/golden/organisms:/mnt/golden/arborist
