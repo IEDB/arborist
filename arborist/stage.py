@@ -46,6 +46,7 @@ class Stage:
   code: tuple       # extra source files (globs, relative to pipeline root)
   version: str | None  # explicit code version: replaces source hashing (only for very costly stages)
   metrics: bool     # outputs include metrics.tsv to load into the ledger
+  retry: object     # fn(output dir) -> reason the output is incomplete and must be redone, or None
   description: str
 
 
@@ -73,7 +74,7 @@ class Pipeline:
   sections: dict = field(default_factory=dict)   # report title -> fn(artifacts, run_id, baseline_id) -> lines
 
   def stage(self, *, inputs=(), outputs=(), params=(), files=(), secrets=(), hints=(), per=None,
-            split=None, mem_gb=1.0, threads=1, code=(), version=None, metrics=False, name=None):
+            split=None, mem_gb=1.0, threads=1, code=(), version=None, metrics=False, retry=None, name=None):
     """Declare a stage. Beyond inputs/outputs/params:
 
     files:   params naming input files or directories, keyed by their content
@@ -84,6 +85,9 @@ class Pipeline:
     per:     fan-out kind: one job per item (species)
     split:   one job whose output holds one <item>/ directory per item; a per-item
              consumer is then keyed on the content of its own item directory only
+    retry:   fn(output dir) -> reason, for outputs complete on disk but incomplete in
+             substance (a skipped UniProt fetch): the next run redoes them, keyed on the
+             original key plus that run, until an attempt comes back complete
     """
     def register(fn):
       stage_name = name or fn.__name__
@@ -100,6 +104,7 @@ class Pipeline:
         params=tuple(params) + tuple(p for p in (*files, *secrets) if p not in params),
         files=tuple(files), secrets=tuple(secrets), hints=tuple(hints), per=per, split=split,
         mem_gb=float(mem_gb), threads=int(threads), code=tuple(code), version=version, metrics=metrics,
+        retry=retry,
         description=(inspect.getdoc(fn) or '').split('\n')[0],
       )
       return fn

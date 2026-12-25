@@ -33,8 +33,15 @@ SELECTION_FILES = ('proteome.fasta', 'fragment-data.json', 'synonym-data.json',
                    'species-data.tsv', 'proteome-list.tsv', 'fetch-skipped.tsv')
 
 
+def _fetch_skipped(path):
+  """As main's assign.check_for_proteome: a selection with a skipped UniProt fetch is
+  redone on the next run (it once stayed until a new release or a manual rerun)."""
+  if (path / 'species' / 'fetch-skipped.tsv').exists():
+    return 'a UniProt fetch was skipped'
+
+
 @PIPELINE.stage(hints=['organism', 'species_data'], params=['uniprot.release', 'proteome.source'],
-                per='species', outputs=['species'], version=VERSION, mem_gb=3)
+                per='species', outputs=['species'], version=VERSION, mem_gb=3, retry=_fetch_skipped)
 def proteome(ctx):
   """Best proteome for one species (FASTA, k=5 index, fragments, synonyms, metadata)."""
   out = ctx.out('species')

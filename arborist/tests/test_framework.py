@@ -243,3 +243,22 @@ def test_an_unreadable_input_file_is_refused_at_plan_time(ws):
     taxa.chmod(0o644)
   assert code == 2 and f'input file not readable by this user: {taxa}' in out
   assert ws.executions() == []
+
+
+def test_an_incomplete_output_is_retried_until_an_attempt_is_complete(ws):
+  """Like a skipped UniProt fetch: main's assign reselects such a species on the next run."""
+  skip = ws.control / 'skip-proteome-10090'
+  skip.write_text('')
+  assert ws.cli('run', 'weekly')[0] == 0
+  ws.reset_executions()
+  code, out = ws.cli('run', 'weekly')                    # UniProt still failing: retried, still incomplete
+  assert code == 0 and 'proteome  BUILD      1/3 species (1 retry: a fetch was skipped)' in out, out
+  assert ws.executions().count('proteome 10090') == 1 and 'proteome 9606' not in ws.executions()
+  skip.unlink()
+  ws.reset_executions()
+  code, out = ws.cli('run', 'weekly')                    # this time the fetch works
+  assert code == 0 and 'retry: a fetch was skipped' in out
+  assert 'proteome 10090' in ws.executions() and 'assign 10090' in ws.executions()
+  ws.reset_executions()
+  code, out = ws.cli('run', 'weekly', '--check')         # complete now: no more retries
+  assert 'BUILD' not in out, out

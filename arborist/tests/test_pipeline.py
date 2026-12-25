@@ -223,3 +223,10 @@ def test_structure_cut_matches_coreutils_cut_on_non_utf8_bytes(tmp_path):
   _cut(src, tmp_path / 'ours.tsv')
   expected = subprocess.run(f'zcat {src} | cut -f1,2,13,15,25', shell=True, capture_output=True, check=True).stdout
   assert (tmp_path / 'ours.tsv').read_bytes() == expected
+
+
+def test_a_selection_with_a_skipped_fetch_is_redone_next_run(real):
+  (real.root / 'species' / '108' / 'fetch-skipped.tsv').write_text('accession\treason\nX\t503\n')
+  assert real('run', 'proteomes')[0] == 0
+  code, out = real('run', 'proteomes', '--check')
+  assert 'BUILD      1/5 species (1 retry: a UniProt fetch was skipped)' in out, out

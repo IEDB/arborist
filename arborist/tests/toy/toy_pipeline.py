@@ -64,13 +64,19 @@ def species_ids(path):
   return (path / 'species.txt').read_text().split()
 
 
-@PIPELINE.stage(inputs=['source'], outputs=['proteome.fasta'], per='species', mem_gb=1)
+def _skipped(path):
+  if 'SKIPPED' in (path / 'proteome.fasta').read_text():
+    return 'a fetch was skipped'
+
+
+@PIPELINE.stage(inputs=['source'], outputs=['proteome.fasta'], per='species', mem_gb=1, retry=_skipped)
 def proteome(ctx):
-  """Pick a proteome per species."""
+  """Pick a proteome per species (a file skip-proteome-<item> makes it skip a fetch)."""
   if _control('proteome', ctx.item):
     ctx.out('proteome.fasta').write_text('>partial')
     raise RuntimeError(f'UniProt said no for {ctx.item}')
-  ctx.out('proteome.fasta').write_text(f'>P{ctx.item}\nMKV{ctx.item}\n')
+  skipped = (Path(os.environ['TOY_CONTROL']) / f'skip-proteome-{ctx.item}').exists()
+  ctx.out('proteome.fasta').write_text(f'>P{ctx.item}\nMKV{ctx.item}\n' + ('SKIPPED\n' if skipped else ''))
 
 
 @PIPELINE.stage(inputs=['proteome', 'organism'], outputs=['assignments.tsv'], per='species', mem_gb=1)

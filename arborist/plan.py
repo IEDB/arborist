@@ -120,6 +120,24 @@ def _why(ledger, store, stage, item, code, params, inputs):
   return 'output missing or damaged in the store'
 
 
+def _retry(ledger, store, stage, item, base, salt, why):
+  """For an output that is in place but incomplete (stage.retry said why): the latest
+  complete retry of it if there is one; else a retry keyed on (base, this run)."""
+  rows = ledger.q('SELECT key, files, params FROM artifacts WHERE stage=? AND item=? '
+                  'ORDER BY created DESC, rowid DESC', stage.name, item or '')
+  for row in rows:
+    if json.loads(row['params'] or '{}').get('retry_of') == base and \
+       store.verify(stage.name, item, row['key'], json.loads(row['files'])):
+      if not stage.retry(store.path(stage.name, item, row['key'])):
+        return row['key'], IN_PLACE, ''
+      break                                     # the latest retry is incomplete too: try again
+  key = make_key({'retry_of': base, 'salt': salt})
+  row = ledger.artifact(key)
+  if row is not None and store.verify(stage.name, item, key, json.loads(row['files'])):
+    return key, IN_PLACE, ''                    # this run already retried it (resume)
+  return key, BUILD, f'retry: {why}'
+
+
 def make_plan(pipeline, config, ledger, store, targets, force=(), salt=None, resolved=None, only=None):
   """Plan every job needed for `targets` (stage names).
 
@@ -234,13 +252,18 @@ def make_plan(pipeline, config, ledger, store, targets, force=(), salt=None, res
         'stage': name, 'code': code, 'params': keyed,
         'item': item, 'inputs': inputs, 'salt': salt if forced else None,
       })
+      job_keyed = keyed
       row = ledger.artifact(key)
       if row is not None and store.verify(name, item, key, json.loads(row['files'])):
         status, reason = IN_PLACE, ''
+        why = stage.retry(store.path(name, item, key)) if stage.retry else None
+        if why:
+          job_keyed = {**keyed, 'retry_of': key}
+          key, status, reason = _retry(ledger, store, stage, item, key, salt, why)
       else:
         status = BUILD
         reason = 'forced' if forced else _why(ledger, store, name, item, code, keyed, inputs)
-      jobs[(name, item)] = Job(name, item, key, status, reason, code, params, keyed, inputs, deps, refs)
+      jobs[(name, item)] = Job(name, item, key, status, reason, code, params, job_keyed, inputs, deps, refs)
 
   return Plan(jobs=jobs, order=order, pending=pending, items=items, resolved=resolved)
 
