@@ -13,6 +13,7 @@ import io
 import json
 import shutil
 import sqlite3
+import sys
 from pathlib import Path
 
 import pytest
@@ -230,3 +231,51 @@ def test_a_selection_with_a_skipped_fetch_is_redone_next_run(real):
   assert real('run', 'proteomes')[0] == 0
   code, out = real('run', 'proteomes', '--check')
   assert 'BUILD      1/5 species (1 retry: a UniProt fetch was skipped)' in out, out
+
+
+def test_arc_never_writes_into_its_package(tmp_path, monkeypatch):
+  """ARC rewrites data/MRO_Gdomain.csv in its package on every start; on dev the venv is
+  root-owned, so that failed the golden run (species 7787). Each job gets its own copy."""
+  import types
+  from arborist.pipeline.assign import arc_cache_in
+  package = tmp_path / 'ARC' / 'data'
+  package.mkdir(parents=True)
+  shipped = package / 'MRO_Gdomain.csv'
+  shipped.write_text('Label,Sequence\nA,MKV\n')
+
+  class SeqClassifier:                                  # what matters of ARC.classifier
+    def __init__(self):
+      self.mro_gdomain_file = str(shipped)
+      self.mro = self.get_MRO_Gdomains('chain-sequence.tsv')
+
+    def get_MRO_Gdomains(self, mro_file):
+      text = Path(self.mro_gdomain_file).read_text()
+      Path(self.mro_gdomain_file).write_text(text)      # unconditional, as in ARC
+      return text
+
+  classifier = types.ModuleType('ARC.classifier')
+  classifier.SeqClassifier = SeqClassifier
+  arc = types.ModuleType('ARC')
+  arc.classifier = classifier
+  monkeypatch.setitem(sys.modules, 'ARC', arc)
+  monkeypatch.setitem(sys.modules, 'ARC.classifier', classifier)
+
+  class SourceProcessor:
+    def run_arc(self):
+      from ARC.classifier import SeqClassifier
+      return SeqClassifier().mro
+
+  shipped.chmod(0o444)
+  package.chmod(0o555)
+  try:
+    with pytest.raises(PermissionError):
+      SourceProcessor().run_arc()                       # dev, before
+    scratch = tmp_path / 'scratch'
+    scratch.mkdir()
+    arc_cache_in(types.SimpleNamespace(SourceProcessor=SourceProcessor), scratch)
+    assert SourceProcessor().run_arc() == 'Label,Sequence\nA,MKV\n'
+    assert SourceProcessor().run_arc() == 'Label,Sequence\nA,MKV\n'     # twice: wrapped once
+    assert (scratch / 'MRO_Gdomain.csv').read_text() == shipped.read_text()
+  finally:
+    package.chmod(0o755)
+    shipped.chmod(0o644)

@@ -8,11 +8,35 @@ so the job is keyed on that slice, its proteome and the curated inputs only.
 """
 
 import json
+import os
 import shutil
 
 from . import PIPELINE
 
 RESULT_FILES = ('peptide-assignments.tsv', 'source-data.tsv')
+
+
+def arc_cache_in(module, scratch):
+  """ARC rewrites its own package file data/MRO_Gdomain.csv each time a classifier starts.
+  In a venv this user cannot write (dev's is root-owned) that fails: golden run, species
+  7787. Each job works on its own copy in scratch instead, so the venv is never written."""
+  original = module.SourceProcessor.run_arc
+
+  def run_arc(self):
+    from ARC import classifier
+    get = classifier.SeqClassifier.get_MRO_Gdomains
+    if not getattr(get, 'arborist_copy', False):
+      def get_MRO_Gdomains(arc, mro_file):
+        copy = scratch / 'MRO_Gdomain.csv'
+        if not copy.exists() and os.path.exists(arc.mro_gdomain_file):
+          shutil.copyfile(arc.mro_gdomain_file, copy)
+        arc.mro_gdomain_file = str(copy)
+        return get(arc, mro_file)
+      get_MRO_Gdomains.arborist_copy = True
+      classifier.SeqClassifier.get_MRO_Gdomains = get_MRO_Gdomains
+    return original(self)
+
+  module.SourceProcessor.run_arc = run_arc
 
 
 @PIPELINE.stage(inputs=['proteome', 'species_data', 'protein_inputs'], per='species', outputs=['result'],
@@ -45,6 +69,7 @@ def assign(ctx):
   sources = pl.read_parquet(ctx.input('species_data', 'sources.parquet'))
   sources = sources.with_columns(pl.col('Sequence').str.len_chars().alias('Length'))
   module.build_path = build
+  arc_cache_in(module, ctx.scratch())
   print(f'Assigning peptides for {meta["label"]} (ID: {ctx.item})', flush=True)
   handler = module.AssignmentHandler(int(ctx.item), meta['label'], meta['group'], peptides, sources, ctx.threads)
   handler.process_species()
