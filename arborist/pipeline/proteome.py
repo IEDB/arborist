@@ -19,12 +19,15 @@ from pathlib import Path
 
 from . import PIPELINE
 
-VERSION = 'select_proteome-2026-12-08'   # bump to force reselection of every species
+VERSION = 'select_proteome-2026-12-25'   # bump to force reselection of every species
 
 # What a selection consists of. An imported build/species/<id>/ often holds more
-# (old assignments, ARC caches, stale *mers indexes from earlier PEPMatch
-# versions); only these files are taken, so none of that can leak downstream.
-SELECTION_FILES = ('proteome.fasta', 'proteome_5mers.pepidx', 'fragment-data.json', 'synonym-data.json',
+# (old assignments, ARC caches, *mers indexes); only these files are taken, so none
+# of that can leak downstream. The PEPMatch index is not part of a selection: it is
+# derived from proteome.fasta, and assign builds it next to the FASTA it reads, so an
+# index can never be stale, and the store does not keep the indexes, which are most of
+# dev's 72.2 GB of selection files (measured 2026-12-25; 1.08 GB of 1.23 GB for 9606).
+SELECTION_FILES = ('proteome.fasta', 'fragment-data.json', 'synonym-data.json',
                    'species-data.tsv', 'proteome-list.tsv', 'fetch-skipped.tsv')
 
 

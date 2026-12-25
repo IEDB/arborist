@@ -111,8 +111,12 @@ def test_organism_from_fixtures(real):
 @needs_aligners
 def test_assignments_match_the_expected_fixtures(real):
   import polars as pl
+  for s in NON_VERTEBRATES:       # a stale index beside the imported FASTA must never be used
+    (real.root / 'species' / s / 'proteome_5mers.pepidx').write_bytes(b'stale index from an older proteome')
   code, out = real('run', 'assign', *sum((['--species', s] for s in NON_VERTEBRATES), []))
   assert code == 0, out
+  for s in NON_VERTEBRATES:
+    assert not list(_artifact(real.home, 'proteome', s).rglob('*.pepidx'))
   for s in NON_VERTEBRATES:
     generated = pl.read_csv(_artifact(real.home, 'assign', s) / 'result' / 'peptide-assignments.tsv', separator='\t')
     expected = pl.read_csv(FIXTURES / 'species' / s / 'expected-assignments.tsv', separator='\t')
