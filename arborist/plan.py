@@ -11,6 +11,7 @@ its exact key is recorded in the ledger and still present with recorded sizes.
 
 import hashlib
 import json
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -67,10 +68,15 @@ def _fingerprint(ledger, value):
   path = Path(value)
   if not path.exists():
     raise PlanError(f'input file not found: {path}')
+  files = [path] if path.is_file() else sorted(p for p in path.rglob('*') if p.is_file())
+  unreadable = [str(f) for f in files if not os.access(f, os.R_OK)]
+  if unreadable:
+    raise PlanError(f'input file not readable by this user: {", ".join(unreadable[:5])}'
+                    + (f' (and {len(unreadable) - 5} more)' if len(unreadable) > 5 else ''))
   if path.is_file():
     return ledger.fingerprint(path, sha256_file)
   digest = hashlib.sha256()
-  for child in sorted(p for p in path.rglob('*') if p.is_file()):
+  for child in files:
     digest.update(str(child.relative_to(path)).encode())
     digest.update(ledger.fingerprint(child, sha256_file).encode())
   return digest.hexdigest()

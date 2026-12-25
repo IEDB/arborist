@@ -6,17 +6,41 @@ checks every declared output exists. Exit 0 = success; any other exit is a
 failure whose traceback is in the job log.
 """
 
+import ctypes
 import json
+import os
 import shutil
+import signal
 import sys
 import traceback
 from pathlib import Path
 
 from .stage import Context, load_pipeline
 
+PR_SET_PDEATHSIG = 1
+
+
+def follow_orchestrator(orchestrator_pid):
+  """Stop this job, and every tool it started, when the orchestrator dies or stops it.
+
+  The job leads its own process group (the orchestrator starts it in a new session),
+  so its tools share that group. The kernel sends SIGTERM to this process when the
+  orchestrator exits for any reason, SIGKILL and OOM included (Linux PR_SET_PDEATHSIG);
+  on SIGTERM the job terminates its whole group, then exits 143."""
+  def stop(signum, frame):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    os.killpg(0, signal.SIGTERM)
+    os._exit(143)
+
+  signal.signal(signal.SIGTERM, stop)
+  ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
+  if os.getppid() != orchestrator_pid:       # it died before the death signal was armed
+    stop(signal.SIGTERM, None)
+
 
 def main(spec_path):
   spec = json.loads(Path(spec_path).read_text())
+  follow_orchestrator(spec['orchestrator'])
   pipeline = load_pipeline(spec['pipeline'], spec['pipeline_path'])
   stage = pipeline.stages[spec['stage']]
   out_dir = Path(spec['out_dir'])

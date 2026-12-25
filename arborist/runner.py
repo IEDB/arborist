@@ -137,6 +137,7 @@ class Run:
       'pipeline_path': list(self.home.config.pipeline_path),
       'stage': job.stage, 'item': job.item, 'out_dir': str(tmp),
       'inputs': inputs, 'params': job.params, 'threads': pipeline.stages[job.stage].threads,
+      'orchestrator': os.getpid(),
     }
 
   def _launch(self, job):
@@ -347,6 +348,10 @@ def _execute(home, run_id, manifest, out):
   except KeyboardInterrupt:
     _finish_run(home, run_id, 'interrupted')
     out(f'interrupted. resume with: arborist resume {run_id}')
+    raise
+  except PlanError:                   # a stage planned mid-run (after its fan-out) cannot be keyed
+    _finish_run(home, run_id, 'failed')
+    out(f'failed while planning. fix the cause, then: arborist resume {run_id}')
     raise
   _finish_run(home, run_id, 'failed' if failed else 'done')
   try:                                # nothing below may hide the run's own result

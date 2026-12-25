@@ -232,3 +232,14 @@ def test_resolver_refuses_an_unreadable_value_before_anything_runs(ws):
   assert code == 2
   assert 'snapshot snap_20261206 is not readable; readable: snap_20261115, snap_20261129' in out
   assert ws.executions() == [] and not (ws.home / 'runs').exists() or not any((ws.home / 'runs').iterdir())
+
+
+def test_an_unreadable_input_file_is_refused_at_plan_time(ws):
+  taxa = ws.root / 'taxa.tsv'
+  taxa.chmod(0o200)                       # like dev's nonpeptide OWL: present, not readable
+  try:
+    code, out = ws.cli('run', 'weekly')
+  finally:
+    taxa.chmod(0o644)
+  assert code == 2 and f'input file not readable by this user: {taxa}' in out
+  assert ws.executions() == []

@@ -16,12 +16,12 @@ def _start_hanging_run(ws):
 
 
 def _kill_orchestrator(ws):
-  """SIGKILL the orchestrator mid-run, then the job it orphaned (outside a cgroup nothing else would)."""
+  """SIGKILL the orchestrator mid-run (as the OOM killer would). Its running job must stop
+  by itself: the kernel signals it when its orchestrator dies (no orphan keeps writing)."""
   proc, job = _start_hanging_run(ws)
   proc.kill()
   proc.communicate()
-  ws.kill_hanging_jobs()
-  wait_gone(job)
+  wait_gone(job, timeout=10)
   ws.hang('proteome', '10090', on=False)
   ws.reset_executions()
   (run_id,) = [p.name for p in (ws.home / 'runs').iterdir()]
