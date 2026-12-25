@@ -39,7 +39,11 @@ PIPELINE.target('protein', ['combine', 'metrics'])
 
 # What `arborist diff` compares by default (the golden set): the files consumers pull
 # from /proteins/latest and /organisms/latest, and the combined tables behind them.
+# Golden criterion (Dan, 2026-12-24): these four are compared as multisets of rows,
+# because today's assign.py and immunomebrowser.py do not write them in a stable order
+# (measured on fixtures); every other file is byte-exact.
 PIPELINE.compare(
   'epitope-mappings.tsv', 'epitope-mappings_new.tsv', 'parent-proteins.tsv', 'source-parents.tsv',
   'all-peptide-assignments.tsv', 'all-source-data.tsv', 'all-species-data.tsv',
-  'disease-tree.owl', 'molecule-tree.owl', 'molecule-tree-with-gene.owl', 'subspecies-tree.owl')
+  'disease-tree.owl', 'molecule-tree.owl', 'molecule-tree-with-gene.owl', 'subspecies-tree.owl',
+  unordered=('all-peptide-assignments.tsv', 'epitope-mappings.tsv', 'source-parents.tsv', 'parent-proteins.tsv'))

@@ -43,6 +43,8 @@ state.db                         the ledger
 - **Sides:** a run id (its published dir, then the published stage's artifact, then its other single-job artifacts), or `DIR[:DIR...]` searched by file name.
 - **Criterion:** row-identical. Without ignores, a file passes only if its bytes are identical. Otherwise the report lists header changes, rows only on one side (exact counts), the first differing row, row order, the final newline, and for TSVs the columns that differ between rows paired on a unique key (the first column, or `--key COL`). Exit 1 on any difference.
 - **Ignores:** nothing is normalized. `--ignore-order` and `--ignore-lines REGEX` exist for differences Dan accepts, and every use is printed with counts.
+- **Golden criterion (Dan, 2026-12-24):** `all-peptide-assignments.tsv`, `epitope-mappings.tsv`, `source-parents.tsv` and `parent-proteins.tsv` are compared as multisets of rows (today's code does not write them in a stable order); the output names them and marks each one. `--strict-order` compares their order too. Every other file is byte-exact.
+- **`--previous DIR`:** derives `epitope-mappings_new.tsv` for a run that was not published, against DIR (laid out like a published run), so it can be compared too.
 - **Noise:** `--twice TARGET` builds twice in fresh homes; `--twice-cmd 'CMD {dir}' --seed DIR` runs any command (the old code) twice, each in its own copy of DIR.
 
 ## The pipeline

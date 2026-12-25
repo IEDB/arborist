@@ -6,6 +6,9 @@ A side is either a run id or directories:
                a file name wins
   DIR[:DIR..]  each directory searched recursively by file name; a name found twice
                in one directory is an error (name a narrower directory)
+  --previous DIR  for run sides, files the pipeline derives at publish time
+               (epitope-mappings_new.tsv) are derived against DIR, laid out like a
+               published run, and searched first
 
 Pass criterion (Dan, design Q7): row-identical. Nothing is normalized. A file is
 IDENTICAL only when its bytes are. Otherwise the report gives, per file: header
@@ -14,9 +17,13 @@ line, row order and the final newline, with example rows and, for TSVs, which
 columns differ between rows paired on a unique key (first column, or --key).
 Rows are lines (without their '\\n'): a quoting or line-ending change is a difference.
 
+Golden criterion (Dan, 2026-12-24): the files the pipeline declares `unordered`
+(PIPELINE.compare) are compared as multisets of rows; the output names them, and
+marks each one. --strict-order compares their order too. Every other file is byte-exact.
+
 Two ignores exist for things Dan may decide to accept; each use is printed with
 what it ignored, and a file that passes only because of one says so:
-  --ignore-order        same rows in another order
+  --ignore-order        same rows in another order (every file)
   --ignore-lines REGEX  lines matching REGEX (e.g. a dated version IRI)
 
 Noise checks (is the build deterministic at all?):
@@ -49,7 +56,14 @@ class Side:
   def __init__(self, label, roots):
     self.label = label
     self.roots = roots          # directories, searched in order
+    self.notes = []             # printed under the side labels
+    self.temp = None            # a private directory removed by close()
     self._index = {}
+
+  def close(self):
+    if self.temp is not None:
+      shutil.rmtree(self.temp, ignore_errors=True)
+      self.temp = None
 
   def _names(self, root):
     if root not in self._index:
@@ -71,19 +85,22 @@ class Side:
     return None
 
 
-def resolve_side(home, spec):
+def resolve_side(home, spec, previous=None):
   run = home.ledger.run(spec)
   if run is not None:
-    return run_side(home, spec)
+    return run_side(home, spec, previous)
   dirs = [Path(p).expanduser().resolve() for p in spec.split(os.pathsep) if p]
   missing = [str(d) for d in dirs if not d.is_dir()]
   if not dirs or missing:
     raise RunError(f'{spec!r} is neither a run id in {home.root} nor a directory'
                    + (f' (not found: {", ".join(missing)})' if missing else ''))
-  return Side(spec, dirs)
+  side = Side(spec, dirs)
+  if previous:
+    side.notes.append(f'{spec}: a directory side; --previous applies to run sides only')
+  return side
 
 
-def run_side(home, run_id):
+def run_side(home, run_id, previous=None):
   ledger, store, pipeline = home.ledger, home.store, home.pipeline
   run = ledger.run(run_id)
   if run['status'] != 'done':
@@ -94,7 +111,35 @@ def run_side(home, run_id):
   order = {name: i for i, name in enumerate(pipeline.order())}
   jobs = sorted(jobs, key=lambda j: (j['stage'] != pipeline.publishes, order.get(j['stage'], len(order))))
   roots += [store.path(j['stage'], None, j['key']) for j in jobs]
-  return Side(run_id, roots)
+  side = Side(run_id, roots)
+  if previous:
+    _derive_publish_files(home, side, jobs, Path(previous).expanduser().resolve())
+  return side
+
+
+def _derive_publish_files(home, side, jobs, previous):
+  """Files the pipeline derives at publish time (epitope-mappings_new.tsv), made for a run
+  side against `previous` (a directory laid out like a published run), searched first."""
+  pipeline = home.pipeline
+  if not (pipeline.publishes and pipeline.publish_fn):
+    raise RunError('this pipeline derives no files at publish time; --previous does not apply')
+  job = next((j for j in jobs if j['stage'] == pipeline.publishes), None)
+  if job is None:
+    raise RunError(f'run {side.label} did not produce {pipeline.publishes}; nothing to derive against --previous')
+  source = home.store.path(pipeline.publishes, None, job['key'])
+  files = sorted(p.relative_to(source) for p in source.rglob('*') if p.is_file())
+  if not previous.is_dir() or not any((previous / rel).is_file() for rel in files):
+    raise RunError(f'--previous {previous} does not look like a published {pipeline.publishes}: '
+                   f'it holds none of {", ".join(str(f) for f in files)}')
+  staging = Path(tempfile.mkdtemp(prefix='.diff-previous-', dir=home.root))
+  side.temp = staging
+  for rel in files:
+    (staging / rel).parent.mkdir(parents=True, exist_ok=True)
+    (staging / rel).symlink_to(source / rel)
+  pipeline.publish_fn(staging, previous)
+  derived = sorted(str(p.relative_to(staging)) for p in staging.rglob('*') if p.is_file() and not p.is_symlink())
+  side.roots.insert(0, staging)
+  side.notes.append(f'{side.label}: {", ".join(derived) or "nothing"} derived at diff time against --previous {previous}')
 
 
 # --- one file ---------------------------------------------------------------------------
@@ -199,7 +244,8 @@ def _by_key(header, sample_a, sample_b, keys, scope):
   return lines
 
 
-def compare_file(name, a, b, ignores=(), ignore_order=False, examples=5, robot=None, keys=()):
+def compare_file(name, a, b, ignores=(), order_rule=None, examples=5, robot=None, keys=()):
+  """order_rule: None (row order compared), or why it is not ('--ignore-order', 'the golden criterion')."""
   if a is None and b is None:
     return Result(name, 'NOT-COMPARED', ['absent on both sides'])
   if a is None or b is None:
@@ -260,8 +306,8 @@ def compare_file(name, a, b, ignores=(), ignore_order=False, examples=5, robot=N
   elif first is not None:
     ra, rb = first
     where = f'left line {ra[0]}' if ra else 'end of left'
-    if ignore_order:
-      detail.append(f'same rows in a different order (first at {where}): IGNORED by --ignore-order')
+    if order_rule:
+      detail.append(f'same rows in a different order (first at {where}): IGNORED by {order_rule}')
     else:
       differences.append('same rows, different order')
       detail.append(f'same rows in a different order (first at {where})')
@@ -309,21 +355,31 @@ def _robot_diff(robot, a, b):
 
 
 # --- the command ------------------------------------------------------------------------
-def compare(left, right, names, ignores=(), ignore_order=False, examples=5, robot=None, keys=(), out=print):
-  """Compare `names` between two sides; print the report; return the failed results."""
+def compare(left, right, names, ignores=(), ignore_order=False, examples=5, robot=None, keys=(), unordered=(),
+            out=print):
+  """Compare `names` between two sides; print the report; return the failed results.
+  unordered: files whose row order is not compared (the pipeline's golden criterion)."""
   try:
     patterns = [re.compile(p.encode()) for p in ignores]
   except re.error as error:
     raise RunError(f'--ignore-lines: bad regular expression: {error}')
   out(f'diff  left  {left.label}')
   out(f'      right {right.label}')
+  for note in (*left.notes, *right.notes):
+    out(f'      {note}')
   rules = (['row order (--ignore-order)'] if ignore_order else []) + [f'lines matching {p!r}' for p in ignores]
   out('criterion: row-identical; ignored: ' + ('; '.join(rules) if rules else 'nothing'))
+  golden = [n for n in names if n in unordered]
+  if golden and not ignore_order:
+    out(f'golden criterion: row order not compared for {", ".join(golden)} '
+        '(declared in the pipeline; --strict-order compares it); every other file byte-exact')
   results = []
   for name in names:
-    result = compare_file(name, left.find(name), right.find(name), patterns, ignore_order, examples, robot, keys)
+    rule = '--ignore-order' if ignore_order else 'the golden criterion' if name in unordered else None
+    result = compare_file(name, left.find(name), right.find(name), patterns, rule, examples, robot, keys)
     results.append(result)
-    out(f'\n{result.status:<13}{name}')
+    out(f'\n{result.status:<13}{name}' + ('   [row order not compared: golden criterion]'
+                                         if rule == 'the golden criterion' else ''))
     out('\n'.join(f'  {line}' for line in result.detail))
   counts = {}
   for r in results:

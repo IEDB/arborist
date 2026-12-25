@@ -71,6 +71,9 @@ Branch `rewrite/arborist-cli`. Design source: `~/reports/1209-arborist-oom/rewri
   - **The golden set is a pipeline declaration** (`PIPELINE.compare`): the 4 consumer TSVs (`epitope-mappings`, `_new`, `parent-proteins`, `source-parents`), the 3 combined tables (`all-peptide-assignments`, `all-source-data`, `all-species-data`) and the 4 consumer OWLs (`disease-tree`, `molecule-tree`, `molecule-tree-with-gene`, `subspecies-tree`). The design said "6 TSVs" without naming them; all 7 TSVs behind the consumer files are compared.
   - **Noise:** `--twice` builds twice from scratch; `--twice-cmd` runs any command (the old code) twice on copies of a seed directory. A difference between two identical-input builds goes on the noise list Dan signs.
   - **Memory:** one 16-byte digest per distinct row. It holds no file in memory, but scales with row count.
+  - **Golden criterion (Dan, 2026-12-24):** the four files whose row order today's code does not keep stable (`all-peptide-assignments`, `epitope-mappings`, `source-parents`, `parent-proteins`) are declared `unordered` in `PIPELINE.compare` and compared as multisets; the diff output names them. `epitope-mappings_new.tsv` stays byte-exact (the stricter choice; a difference there is listed for Dan).
+  - **`--previous DIR`** derives publish-time files for an unpublished run with the pipeline's own publish function, in a temporary directory removed after the comparison.
+- **Prod is refused in code** (`arborist/safety.py`, Dan 2026-12-25): a config with `env = "prod"` does not load; `publish`/`rollback` refuse `prod`; remote targets must be the dev host and outside dev's live tree.
 
 ## Reporting and the dashboard
 

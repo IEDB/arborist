@@ -196,12 +196,22 @@ def cmd_diff(home, args):
   else:
     if not (args.left and args.right):
       raise RunError('give both LEFT and RIGHT')
-    left, right = diff.resolve_side(home, args.left), diff.resolve_side(home, args.right)
-  names = args.file or home.pipeline.compared
-  if not names:
-    raise RunError('this pipeline declares no compared files; name them with --file')
-  failed = diff.compare(left, right, names, ignores=args.ignore_lines, ignore_order=args.ignore_order,
-                        examples=args.examples, robot=args.robot, keys=args.key or ())
+    left = diff.resolve_side(home, args.left, args.previous)
+    try:
+      right = diff.resolve_side(home, args.right, args.previous)
+    except BaseException:
+      left.close()
+      raise
+  try:
+    names = args.file or home.pipeline.compared
+    if not names:
+      raise RunError('this pipeline declares no compared files; name them with --file')
+    unordered = () if args.strict_order else home.pipeline.unordered
+    failed = diff.compare(left, right, names, ignores=args.ignore_lines, ignore_order=args.ignore_order,
+                          examples=args.examples, robot=args.robot, keys=args.key or (), unordered=unordered)
+  finally:
+    left.close()
+    right.close()
   return 1 if failed else 0
 
 
@@ -272,6 +282,11 @@ def parser():
   r.add_argument('right', nargs='?', help='run id, or DIR[:DIR...]')
   r.add_argument('--file', action='append', metavar='NAME', help="compare these files (default: the pipeline's golden set)")
   r.add_argument('--ignore-order', action='store_true', help='accept the same rows in another order (reported)')
+  r.add_argument('--strict-order', action='store_true',
+                 help="compare row order for every file, including the pipeline's order-insensitive ones")
+  r.add_argument('--previous', metavar='DIR',
+                 help='derive publish-time files (epitope-mappings_new.tsv) for run sides against DIR, '
+                      'a directory laid out like a published run')
   r.add_argument('--ignore-lines', action='append', default=[], metavar='REGEX',
                  help='leave out lines matching REGEX (reported with counts)')
   r.add_argument('--examples', type=int, default=5, help='example rows shown per side (default 5)')

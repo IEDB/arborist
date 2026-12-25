@@ -145,4 +145,4 @@ def gate(current, baseline, config):
   return 'GREEN', []
 
 
-PIPELINE.compare('all.tsv', 'new.tsv')
+PIPELINE.compare('all.tsv', 'new.tsv', unordered=('all.tsv',))

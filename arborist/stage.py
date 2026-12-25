@@ -69,6 +69,7 @@ class Pipeline:
   publishes: str | None = None    # the stage whose output `arborist publish` puts live
   publish_fn: object = None       # fn(new_dir, previous_dir_or_None): files derived at publish time
   compared: tuple = ()            # file names `arborist diff` compares by default (the golden set)
+  unordered: tuple = ()           # of those, files compared as multisets of rows (order not compared)
 
   def stage(self, *, inputs=(), outputs=(), params=(), files=(), secrets=(), hints=(), per=None,
             split=None, mem_gb=1.0, threads=1, code=(), version=None, metrics=False, name=None):
@@ -103,9 +104,15 @@ class Pipeline:
       return fn
     return register
 
-  def compare(self, *names):
-    """Declare the files `arborist diff` compares by default: what a golden check must cover."""
+  def compare(self, *names, unordered=()):
+    """Declare the files `arborist diff` compares by default (what a golden check must cover),
+    and which of them are compared as multisets of rows, their order not compared. The diff
+    output names those files; `arborist diff --strict-order` compares their order too."""
+    stray = sorted(set(unordered) - set(names))
+    if stray:
+      raise DeclarationError(f'unordered files are not among the compared files: {", ".join(stray)}')
     self.compared = tuple(names)
+    self.unordered = tuple(unordered)
 
   def metric(self, name, label):
     """Human label for a metric name, used by reports and the dashboard."""

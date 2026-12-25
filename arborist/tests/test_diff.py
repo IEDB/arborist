@@ -165,3 +165,57 @@ def test_twice_cmd_runs_a_command_twice_and_shows_its_noise(ws):
   assert code == 1
   assert 'DIFFERENT    out.tsv' in out and 'columns that differ: pid (1)' in out
   assert (ws.root / 'old' / 'a' / 'out.tsv').exists() and (ws.root / 'old' / 'b' / 'out.tsv').exists()
+
+
+def _reversed_rows(text):
+  head, *rows = text.splitlines(keepends=True)
+  return head + ''.join(reversed(rows))
+
+
+def test_the_golden_criterion_ignores_order_only_for_declared_files_and_says_so(ws):
+  """The toy pipeline declares all.tsv order-insensitive (as Arborist declares its 4 files)."""
+  assert ws.cli('run', 'weekly')[0] == 0
+  run_id = next((ws.home / 'runs').iterdir()).name
+  assert ws.cli('publish', run_id, '--to', 'test')[0] == 0
+  live = ws.home / 'published' / 'test' / 'latest'
+  reference = ws.root / 'reference'
+  reference.mkdir()
+  for name in ('all.tsv', 'new.tsv'):
+    (reference / name).write_text(_reversed_rows((live / name).read_text()))
+
+  code, out = ws.cli('diff', run_id, str(reference))
+  assert code == 1, out
+  assert 'golden criterion: row order not compared for all.tsv' in out
+  assert 'PASS-IGNORED all.tsv   [row order not compared: golden criterion]' in out
+  assert 'IGNORED by the golden criterion' in out
+  assert 'DIFFERENT    new.tsv\n' in out and 'same rows, different order' in out   # undeclared: order counts
+
+  code, out = ws.cli('diff', run_id, str(reference), '--strict-order')
+  assert code == 1 and 'golden criterion' not in out
+  assert 'DIFFERENT    all.tsv' in out
+
+
+def test_previous_derives_publish_time_files_for_an_unpublished_run(ws):
+  assert ws.cli('run', 'weekly')[0] == 0
+  run_id = next((ws.home / 'runs').iterdir()).name
+  combine = next((ws.home / 'store' / 'combine' / '_').iterdir())
+  rows = (combine / 'all.tsv').read_text().splitlines(keepends=True)
+  previous, reference = ws.root / 'previous', ws.root / 'reference'
+  previous.mkdir()
+  reference.mkdir()
+  (previous / 'all.tsv').write_text(''.join(rows[:2]))                # what was live before: header + 1 row
+  (reference / 'new.tsv').write_text(''.join(rows[2:]))               # so these rows are new
+
+  code, out = ws.cli('diff', run_id, str(reference), '--file', 'new.tsv')
+  assert code == 1 and 'ONLY-RIGHT   new.tsv' in out                    # unpublished: no new.tsv of its own
+  code, out = ws.cli('diff', run_id, str(reference), '--file', 'new.tsv', '--previous', str(previous))
+  assert code == 0, out
+  assert f'{run_id}: new.tsv derived at diff time against --previous {previous}' in out
+  assert 'IDENTICAL    new.tsv' in out
+  assert not list(ws.home.glob('.diff-previous-*'))                     # the derivation is temporary
+
+  empty = ws.root / 'empty'
+  empty.mkdir()
+  code, out = ws.cli('diff', run_id, str(reference), '--file', 'new.tsv', '--previous', str(empty))
+  assert code == 2 and 'does not look like a published combine' in out
+  assert not list(ws.home.glob('.diff-previous-*'))
