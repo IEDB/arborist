@@ -17,6 +17,7 @@ python -m arborist --config test.toml publish RUN --to test --remote dmarrama@ar
 python -m arborist --config dev.toml dashboard              # home/dashboard/index.html
 python -m arborist --config dev.toml gc --keep 4            # delete stored outputs no kept run uses
 python -m arborist --config dev.toml watch                  # one UniProt poll: new settled release? builds nothing
+python -m arborist --config dev.toml heartbeat --max-age-days 8   # exit 1 + mail if no weekly finished lately
 python -m arborist --config dev.toml diff RUN /mnt/golden/proteins:/mnt/golden/organisms:/mnt/golden/arborist
 python -m arborist --config dev.toml diff --twice weekly --work /tmp/noise   # same inputs, two fresh builds: the noise list
 ```

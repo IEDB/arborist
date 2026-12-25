@@ -140,3 +140,21 @@ def test_one_mail_per_run_with_the_verdict_as_subject(ws, monkeypatch):
   ws.fail('proteome', '10090', on=False)
   code, out = ws.cli('resume')
   assert code == 0 and 'warning: run mail not sent' in out     # mail trouble never fails the run
+
+
+def test_heartbeat_fails_when_no_weekly_run_finished_recently(ws):
+  from datetime import datetime, timedelta
+  from arborist.config import load
+  from arborist.notify import heartbeat
+  from arborist.runner import Home
+  code, out = ws.cli('heartbeat')
+  assert code == 1 and 'STALE: no finished weekly/refresh run in test at all' in out
+  assert ws.cli('rerun', 'combine')[0] == 0                       # a rerun is not a weekly build
+  assert ws.cli('heartbeat')[0] == 1
+  assert ws.cli('run', 'weekly')[0] == 0
+  code, out = ws.cli('heartbeat')
+  assert code == 0 and out.startswith('ok: ')
+  lines = []
+  later = datetime.now().astimezone() + timedelta(days=9)
+  assert heartbeat(Home(load(ws.root / 'arborist.toml')), now=later, out=lines.append) == 1
+  assert 'more than 8 days ago' in lines[0]

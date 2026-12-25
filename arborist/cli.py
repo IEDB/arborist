@@ -193,6 +193,11 @@ def cmd_dashboard(home, args):
   return 0
 
 
+def cmd_heartbeat(home, args):
+  from .notify import heartbeat
+  return heartbeat(home, max_age_days=args.max_age_days)
+
+
 def cmd_watch(home, args):
   from .watch import watch
   return watch(home, stability_hours=args.stability_hours, notify=not args.no_notify)
@@ -293,6 +298,10 @@ def parser():
   r = sub.add_parser('dashboard', help='write home/dashboard/index.html (runs and trends)')
   r.add_argument('--limit', type=int, default=30)
   r.set_defaults(fn=cmd_dashboard)
+
+  r = sub.add_parser('heartbeat', help='exit 1 (and mail) if no weekly/refresh run finished in N days')
+  r.add_argument('--max-age-days', type=float, default=8)
+  r.set_defaults(fn=cmd_heartbeat)
 
   r = sub.add_parser('watch', help='poll UniProt once: is there a new, settled release? (builds nothing)')
   r.add_argument('--stability-hours', type=int, default=48,
