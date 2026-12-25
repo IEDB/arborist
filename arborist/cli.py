@@ -29,6 +29,7 @@ from .config import ConfigError, load
 from .ledger import rebuild
 from .plan import PlanError, format_plan, make_plan
 from .runner import Home, RunError, Stopped, raise_stopped, resume, start
+from .safety import SafetyError
 from .stage import DeclarationError
 
 
@@ -295,7 +296,7 @@ def main(argv=None):
   try:
     home = Home(load(args.config, overrides))
     return args.fn(home, args)
-  except (ConfigError, DeclarationError, PlanError, RunError) as error:
+  except (ConfigError, DeclarationError, PlanError, RunError, SafetyError) as error:
     print(f'arborist: {error}', file=sys.stderr)
     return 2
   except Stopped:

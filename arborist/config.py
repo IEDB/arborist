@@ -9,6 +9,8 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from .safety import SafetyError, refuse_env
+
 ENVS = ('dev', 'prod', 'test')
 
 
@@ -60,6 +62,10 @@ def load(path, overrides=()):
   env = core.get('env')
   if env not in ENVS:
     raise ConfigError(f'{path}: [arborist] env must be one of {", ".join(ENVS)}, got {env!r}')
+  try:
+    refuse_env(env)
+  except SafetyError as error:
+    raise ConfigError(f'{path}: {error}')
   if 'home' not in core:
     raise ConfigError(f'{path}: [arborist] home is required')
 

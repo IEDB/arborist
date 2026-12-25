@@ -48,8 +48,24 @@ def test_publish_refuses_failed_runs_and_other_envs(ws):
   failed = _runs(ws)[-1]
   code, out = ws.cli('publish', failed, '--to', 'test')
   assert code == 2 and 'is failed' in out
-  code, out = ws.cli('publish', failed, '--to', 'prod')
+  code, out = ws.cli('publish', failed, '--to', 'dev')
   assert code == 2 and 'this config is the test deployment' in out
+
+
+def test_prod_is_refused_everywhere(ws):
+  """Prod (arborist.lji.org) is out of reach of this branch: no prod config, publish or rollback."""
+  assert ws.cli('run', 'weekly')[0] == 0
+  run_id = _runs(ws)[-1]
+  for args in (('publish', run_id, '--to', 'prod'), ('publish', run_id, '--to', 'prod', '--approve'),
+               ('rollback', 'prod')):
+    code, out = ws.cli(*args)
+    assert code == 2 and "env 'prod' is disabled on this branch" in out, (args, out)
+  assert not (ws.home / 'published' / 'prod').exists()
+
+  config = ws.root / 'arborist.toml'
+  config.write_text(config.read_text().replace('env = "test"', 'env = "prod"'))
+  code, out = ws.cli('status')
+  assert code == 2 and 'prod (arborist.lji.org) is out of scope' in out
 
 
 def test_gc_keeps_what_kept_runs_and_publishes_use(ws):

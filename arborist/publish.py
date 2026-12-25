@@ -15,6 +15,7 @@ import os
 import shutil
 
 from .runner import RunError
+from .safety import refuse_env
 from .store import _make_read_only, remove_tree
 
 
@@ -40,6 +41,7 @@ def _link_tree(src, dest):
 
 
 def publish(home, run_id, env, approve=False, out=print):
+  refuse_env(env)
   pipeline, ledger, config = home.pipeline, home.ledger, home.config
   stage = pipeline.publishes
   if not stage:
@@ -93,6 +95,7 @@ def publish(home, run_id, env, approve=False, out=print):
 
 
 def rollback(home, env, out=print):
+  refuse_env(env)
   root = home.root / 'published' / env
   latest, previous = root / 'latest', root / 'previous'
   if not previous.is_symlink():
