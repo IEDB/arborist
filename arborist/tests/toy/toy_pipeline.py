@@ -30,6 +30,11 @@ def _control(stage, item=None):
     (control / f'started-{name}').write_text(str(os.getpid()))
     while True:
       time.sleep(0.1)
+  if (control / f'pool-{name}').exists():   # a forked worker pool, ended as Pool.__exit__ does: SIGTERM
+    import multiprocessing                  # to a worker still alive (ARC: map, then __exit__)
+    with multiprocessing.get_context('fork').Pool(2) as pool:
+      pool.apply_async(time.sleep, (5,))
+      time.sleep(0.2)
   if (control / f'crash-{name}').exists():
     os.abort()                         # dies by a signal, as a native crash would
   return (control / f'fail-{name}').exists()

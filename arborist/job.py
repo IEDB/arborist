@@ -27,13 +27,18 @@ def follow_orchestrator(orchestrator_pid):
   The job leads its own process group (the orchestrator starts it in a new session),
   so its tools share that group. The kernel sends SIGTERM to this process when the
   orchestrator exits for any reason, SIGKILL and OOM included (Linux PR_SET_PDEATHSIG);
-  on SIGTERM the job terminates its whole group, then exits 143."""
+  on SIGTERM the job terminates its whole group, then exits 143.
+
+  Processes the job forks (a multiprocessing pool: ARC) get the default SIGTERM back.
+  Otherwise Pool.terminate(), which SIGTERMs its live workers on every normal exit, made a
+  worker run this handler and stop the whole job (golden run: assign [7959], [8668])."""
   def stop(signum, frame):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     os.killpg(0, signal.SIGTERM)
     os._exit(143)
 
   signal.signal(signal.SIGTERM, stop)
+  os.register_at_fork(after_in_child=lambda: signal.signal(signal.SIGTERM, signal.SIG_DFL))
   ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
   if os.getppid() != orchestrator_pid:       # it died before the death signal was armed
     stop(signal.SIGTERM, None)

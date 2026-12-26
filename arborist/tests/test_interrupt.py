@@ -112,3 +112,12 @@ def test_a_job_that_once_peaked_high_runs_alone(ws):
   reserved = db.execute("SELECT mem_gb FROM jobs WHERE stage='proteome' AND item='9606' AND run_id="
                         "(SELECT id FROM runs ORDER BY rowid DESC LIMIT 1)").fetchone()[0]
   assert reserved == 4.38
+
+
+def test_a_worker_pool_ending_does_not_stop_its_job(ws):
+  """Golden run on dev: assign [7959] and [8668] exited 143 two seconds in. ARC's forked
+  pool workers inherited the job's SIGTERM handler; Pool.terminate() sent them SIGTERM, and
+  each worker then stopped the job's whole process group."""
+  (ws.control / 'pool-assign-10090').write_text('')
+  code, out = ws.cli('run', 'weekly')
+  assert code == 0, out
