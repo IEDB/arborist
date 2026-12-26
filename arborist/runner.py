@@ -76,12 +76,17 @@ class Home:
 
 
 def _git_sha(root):
+  """The commit of the code: git, or for a tree made by `git archive` (no .git, as on dev)
+  arborist/COMMIT, which git fills in on export (.gitattributes export-subst)."""
   try:
     out = subprocess.run(['git', '-C', str(root), 'rev-parse', '--short', 'HEAD'],
                          capture_output=True, text=True, timeout=10)
-    return out.stdout.strip() or None
+    if out.stdout.strip():
+      return out.stdout.strip()
   except OSError:
-    return None
+    pass
+  exported = (Path(__file__).parent / 'COMMIT').read_text().strip()
+  return None if exported.startswith('$Format') else exported
 
 
 def exit_text(code):
