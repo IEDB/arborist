@@ -126,7 +126,12 @@ Branch `rewrite/arborist-cli`. Design source: `~/reports/1209-arborist-oom/rewri
 - **vertebrate assignment:** ARC imports `Bio.Blast.Applications`, which the local Biopython lacks; dev's environment has it
 - **network and MySQL paths:** snapshot listing, table fetch, taxdmp/allergen download, UniProt selection, the disease tree from DOID/ONTIE/sheet
 - **byte equality with today's outputs:** needs the golden build
-- **ARC cache (changed behaviour):** today, a vertebrate's `arc-results.tsv` stays in the mutable species directory and is reused by the next run. Here it is not carried over, which is hidden state. A vertebrate whose slice changed reruns ARC. The cost of this has not been measured.
+- **ARC cache (changed behaviour, open for Dan):** today, a vertebrate's `arc-results.tsv` stays in the mutable species directory and is reused by the next run. Here it is not carried over, which is hidden state. A vertebrate whose slice changed reruns ARC.
+  - **Measured on dev with the 12/08 inputs:**
+    - assign over 1,710 species took 7h19m here, against 3h45m for today's code (old B, same box);
+    - human alone took 2h29m, mostly mmseqs and then ARC: `mp.Pool(8)`, one blastp per sequence.
+  - **The old cache also changes results.** When `arc-results.tsv` lacks some sources, `run_arc` rewrites `sources.fasta` with only those sources. The allergen BLAST that follows reads `sources.fasta`, so allergen names then depend on the cache's history. Old B lost them for 6,460 rows (9031, 9913, 9606). This build BLASTs all sources, as the 12/08 reference does.
+  - **Options:** fresh ARC every run (today here), or an ARC result cache keyed on (sequence, ARC version) as an artifact. Dan's call.
 
 ## Not built yet (needs a decision, dev access or real data)
 1. **Golden comparison on real data.** The tool exists (`arborist diff`, tested on fixtures). Still to do: run `weekly` on dev against a frozen copy of the 12/08–09 build, with `proteome.source` = that build's species and `iedb.dump` = its IEDB tables. Then `arborist diff` the run against that build, with `--robot` for the OWLs. Measure old-code noise with `--twice-cmd`. Dan brings the dev plan.
