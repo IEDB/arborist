@@ -28,6 +28,9 @@ release = "auto"                  # or e.g. "2026_04"; a new release reselects p
 [proteome]
 source = "uniprot"                # or a directory to import selections from, e.g. "/mnt/data/arborist/build/species"
 
+[pepmatch]
+index = "keep"                    # store the k=5 (and k=3) indexes, as build/species holds them today; "scratch": store none
+
 [molecule]
 nonpeptide = "/mnt/data/arborist/nonpeptide-tree-20240305.owl"
 

@@ -25,10 +25,8 @@ VERSION = 'select_proteome-2026-12-25'   # bump to force reselection of every sp
 
 # What a selection consists of. An imported build/species/<id>/ often holds more
 # (old assignments, ARC caches, *mers indexes); only these files are taken, so none
-# of that can leak downstream. The PEPMatch index is not part of a selection: it is
-# derived from proteome.fasta, and assign builds it next to the FASTA it reads, so an
-# index can never be stale, and the store does not keep the indexes, which are most of
-# dev's 72.2 GB of selection files (measured 2026-12-25; 1.08 GB of 1.23 GB for 9606).
+# of that can leak downstream. The PEPMatch indexes are their own stage (`index`,
+# below), keyed on the selected FASTA's content, so an index is never stale.
 SELECTION_FILES = ('proteome.fasta', 'fragment-data.json', 'synonym-data.json',
                    'species-data.tsv', 'proteome-list.tsv', 'fetch-skipped.tsv')
 
@@ -43,7 +41,7 @@ def _fetch_skipped(path):
 @PIPELINE.stage(hints=['organism', 'species_data'], params=['uniprot.release', 'proteome.source'],
                 per='species', outputs=['species'], version=VERSION, mem_gb=3, retry=_fetch_skipped)
 def proteome(ctx):
-  """Best proteome for one species (FASTA, k=5 index, fragments, synonyms, metadata)."""
+  """Best proteome for one species (FASTA, fragments, synonyms, metadata)."""
   out = ctx.out('species')
   out.mkdir()
   source = ctx.param('proteome.source')
@@ -65,6 +63,42 @@ def proteome(ctx):
   for name in SELECTION_FILES:
     if (build / 'species' / ctx.item / name).is_file():
       shutil.copyfile(build / 'species' / ctx.item / name, out / name)
+
+
+INDEX_MODES = {
+  'keep': 'build and store the indexes, as production holds them in build/species/<id>/',
+  'scratch': 'store none; assign builds the k=5 index in its scratch (a host without room for ~65 GB)',
+}
+
+
+@PIPELINE.resolver('pepmatch.index')
+def index_mode(value, config):
+  if value not in INDEX_MODES:
+    from arborist.plan import PlanError
+    raise PlanError(f'pepmatch.index must be one of {", ".join(INDEX_MODES)}, got {value!r}')
+  return value
+
+
+@PIPELINE.stage(inputs=['proteome'], params=['pepmatch.index'], per='species', outputs=['index'],
+                code=['src/protein/protein_tree/preprocess_3mers.py'], mem_gb=4)
+def index(ctx):
+  """PEPMatch indexes of the selection: k=5 as select_proteome builds it, k=3 for pepmatch-curation."""
+  out = ctx.out('index')
+  out.mkdir()
+  fasta = ctx.input('proteome', 'species') / 'proteome.fasta'
+  if ctx.param('pepmatch.index') == 'scratch':
+    print('pepmatch.index = scratch: no index stored', flush=True)
+    return
+  if not fasta.is_file() or not any(line.startswith('>') for line in open(fasta)):
+    print('empty proteome: nothing to index', flush=True)   # PEPMatch panics on an empty FASTA
+    return
+  from pepmatch import Preprocessor
+  from protein_tree.preprocess_3mers import THREE_MER_SPECIES
+  # The same call as select_proteome._preprocess_proteome (k=5) and preprocess_3mers.build (k=3),
+  # which name the file after the FASTA: proteome_<k>mers.pepidx.
+  for k in (5, 3) if int(ctx.item) in THREE_MER_SPECIES else (5,):
+    Preprocessor(proteome=fasta, preprocessed_files_path=out).preprocess(k=k)
+    print(f'built proteome_{k}mers.pepidx', flush=True)
 
 
 def _selections(paths):

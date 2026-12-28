@@ -118,12 +118,53 @@ def test_assignments_match_the_expected_fixtures(real):
   assert code == 0, out
   for s in NON_VERTEBRATES:
     assert not list(_artifact(real.home, 'proteome', s).rglob('*.pepidx'))
+    assert (_artifact(real.home, 'index', s) / 'index' / 'proteome_5mers.pepidx').read_bytes() != \
+           b'stale index from an older proteome'
   for s in NON_VERTEBRATES:
     generated = pl.read_csv(_artifact(real.home, 'assign', s) / 'result' / 'peptide-assignments.tsv', separator='\t')
     expected = pl.read_csv(FIXTURES / 'species' / s / 'expected-assignments.tsv', separator='\t')
     for column in ('Assigned Protein ID', 'Assigned Protein Fragments', 'Assigned Protein Synonyms'):
       assert dict(generated.select('Epitope Sequence', column).iter_rows()) == \
              dict(expected.select('Epitope Sequence', column).iter_rows()), (s, column)
+
+
+@needs_aligners
+def test_selections_keep_their_pepmatch_index_as_build_species_does(real, tmp_path):
+  """Production keeps proteome_5mers.pepidx in build/species/<id>/ (select_proteome builds it)
+  and assign uses it. The index stage stores the same bytes, built from the selected FASTA;
+  assign uses that index, and its rows equal those of assign building its own index in
+  scratch (pepmatch.index = "scratch", for a host without room for the indexes)."""
+  from pepmatch import Preprocessor
+  species_args = sum((['--species', s] for s in NON_VERTEBRATES), [])
+  code, out = real('run', 'assign', *species_args)
+  assert code == 0, out
+  rows = {}
+  for s in NON_VERTEBRATES:
+    reference = tmp_path / 'select_proteome' / s
+    reference.mkdir(parents=True)
+    Preprocessor(proteome=real.root / 'species' / s / 'proteome.fasta',
+                 preprocessed_files_path=reference).preprocess(k=5)
+    stored = _artifact(real.home, 'index', s) / 'index'
+    assert [p.name for p in stored.iterdir()] == ['proteome_5mers.pepidx']
+    assert (stored / 'proteome_5mers.pepidx').read_bytes() == (reference / 'proteome_5mers.pepidx').read_bytes()
+    (log,) = real.home.glob(f'runs/*/log/assign/{s}.log')
+    assert 'Saved to' not in log.read_text()            # PEPMatch built no index: the stored one was used
+    rows[s] = sorted((_artifact(real.home, 'assign', s) / 'result' / 'peptide-assignments.tsv').read_text().splitlines())
+
+  code, out = real('--set', 'pepmatch.index="scratch"', 'run', 'assign', *species_args)
+  assert code == 0, out
+  for s in NON_VERTEBRATES:
+    indexes = list(real.home.glob(f'store/index/{s}/*/index'))
+    assert sorted(len(list(d.iterdir())) for d in indexes) == [0, 1]       # the scratch run stored none
+    assert any('Saved to' in log.read_text() for log in real.home.glob(f'runs/*/log/assign/{s}.log'))
+    results = list(real.home.glob(f'store/assign/{s}/*/result/peptide-assignments.tsv'))
+    assert len(results) == 2
+    assert all(sorted(r.read_text().splitlines()) == rows[s] for r in results), s
+
+
+def test_index_mode_is_checked_at_plan_time(real):
+  code, out = real('--set', 'pepmatch.index="none"', 'run', 'assign', '--check')
+  assert code == 2 and "pepmatch.index must be one of keep, scratch, got 'none'" in out
 
 
 @needs_aligners

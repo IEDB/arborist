@@ -2,9 +2,10 @@
 
 The module expects a build/ tree; this adapter builds a private one per job:
 build/arborist/ holds the curated inputs, build/species/<id>/ holds symlinks
-to this species' proteome artifact (read-only) and receives assign's own
-files. The species' peptides and sources come from its species_data slice,
-so the job is keyed on that slice, its proteome and the curated inputs only.
+to this species' proteome and index artifacts (read-only), laid out as in
+today's build/species, and receives assign's own files. The species' peptides
+and sources come from its species_data slice, so the job is keyed on that
+slice, its proteome, its index and the curated inputs only.
 """
 
 import json
@@ -39,7 +40,7 @@ def arc_cache_in(module, scratch):
   module.SourceProcessor.run_arc = run_arc
 
 
-@PIPELINE.stage(inputs=['proteome', 'species_data', 'protein_inputs'], per='species', outputs=['result'],
+@PIPELINE.stage(inputs=['proteome', 'index', 'species_data', 'protein_inputs'], per='species', outputs=['result'],
                 code=['src/protein/protein_tree/assign.py', 'src/protein/protein_tree/*.py'],
                 threads=8, mem_gb=8)
 def assign(ctx):
@@ -55,6 +56,8 @@ def assign(ctx):
   species_dir = build / 'species' / ctx.item
   species_dir.mkdir(parents=True)
   for path in ctx.input('proteome', 'species').iterdir():
+    (species_dir / path.name).symlink_to(path)
+  for path in ctx.input('index', 'index').iterdir():               # proteome_5mers.pepidx, used as is (as in build/species)
     (species_dir / path.name).symlink_to(path)
 
   out = ctx.out('result')

@@ -204,6 +204,9 @@ release = "2026_04"
 [proteome]
 source = "species"
 
+[pepmatch]
+index = "keep"
+
 [molecule]
 nonpeptide = "nonpeptide.owl"
 
