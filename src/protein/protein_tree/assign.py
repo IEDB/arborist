@@ -280,6 +280,12 @@ class SourceProcessor:
         alignments = alignments.with_columns(pl.col('Subject').str.split('|').list.get(1))
 
       query_length_map = dict(self.sources.select('Source Accession', 'Length').iter_rows())
+      unknown = alignments.filter(~pl.col('Query').is_in(list(query_length_map)))['Query'].unique().to_list()
+      if unknown:
+        raise ValueError(
+          f'taxon {self.taxon_id}: aligner reported queries that match no source accession: {unknown}. '
+          f'Check the IEDB source/peptide accessions for stray whitespace or other characters.'
+        )
       alignments = alignments.with_columns(
         pl.col('Query').cast(pl.String).replace_strict(query_length_map).cast(pl.Int32).alias('Query Length')
       )
