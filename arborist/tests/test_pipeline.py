@@ -320,3 +320,60 @@ def test_arc_never_writes_into_its_package(tmp_path, monkeypatch):
   finally:
     package.chmod(0o755)
     shipped.chmod(0o644)
+
+
+def _edit_dump(root, table, edit):
+  """Rewrite one table of the fixture IEDB dump: edit(header, rows) -> rows."""
+  path = root / 'iedb_dump' / f'{table}.tsv.gz'
+  with gzip.open(path, 'rt', newline='') as handle:
+    rows = list(csv.reader(handle, delimiter='\t'))
+  rows = [rows[0]] + edit(rows[0], rows[1:])
+  with gzip.open(path, 'wt', newline='') as handle:
+    csv.writer(handle, delimiter='\t', lineterminator='\n').writerows(rows)
+
+
+def _pad(column, accession, padded):
+  def edit(header, rows):
+    i = header.index(column)
+    for row in rows:
+      if row[i] == accession:
+        row[i] = padded
+    return rows
+  return edit
+
+
+@needs_aligners
+def test_padded_accessions_are_trimmed_at_load(real):
+  """Prod weekly 2026-12-27 (hotfix 051c402): IEDB held source ' A4TIF8' with a leading space,
+  BLAST reported the query as 'A4TIF8', and assign died in select_top_proteins. Both tables
+  are trimmed when species_data loads them, as DataFetcher now does."""
+  import polars as pl
+  _edit_dump(real.root, 'source', _pad('accession', 'WP_012925058.1', ' WP_012925058.1'))
+  _edit_dump(real.root, 'object', _pad('mol2_accession', 'WP_012925058.1', ' WP_012925058.1'))
+  code, out = real('run', 'assign', '--species', '108')
+  assert code == 0, out
+  slice_ = _artifact(real.home, 'species_data') / 'species' / '108'
+  assert pl.read_parquet(slice_ / 'sources.parquet')['Source Accession'].to_list() == ['WP_012925058.1']
+  assert pl.read_parquet(slice_ / 'peptides.parquet')['Source Accession'].to_list() == ['WP_012925058.1']
+  rows = pl.read_csv(_artifact(real.home, 'assign', '108') / 'result' / 'peptide-assignments.tsv', separator='\t')
+  assert rows['Source Accession'].to_list() == ['WP_012925058.1']
+  assert rows['Source Assigned Protein ID'].to_list()[0]
+
+
+def test_a_padded_twin_of_a_clean_source_is_dropped(real):
+  """Prod: C9JME2.2 exists as one source and again, padded, as another; keeping both
+  would double that source once trimmed."""
+  import polars as pl
+
+  def twin(header, rows):
+    i, sid = header.index('accession'), header.index('source_id')
+    (clean,) = [r for r in rows if r[i] == 'WP_012925058.1']
+    padded = list(clean)
+    padded[i], padded[sid] = ' WP_012925058.1', '99999999'
+    return rows + [padded]
+  _edit_dump(real.root, 'source', twin)
+  code, out = real('run', 'species_data')
+  assert code == 0, out
+  sources = pl.read_parquet(_artifact(real.home, 'species_data') / 'species' / '108' / 'sources.parquet')
+  assert sources['Source Accession'].to_list() == ['WP_012925058.1']
+  assert sources['Source ID'].to_list() != [99999999]

@@ -19,9 +19,16 @@ def species_data(ctx):
   import polars as pl
   from protein_tree.data_fetch import DataFetcher
 
-  fetcher = DataFetcher()
-  all_peptides = pl.read_csv(ctx.input('iedb_tables', 'peptide.tsv'), separator='\t')
-  all_sources = pl.read_csv(ctx.input('iedb_tables', 'peptide_source.tsv'), separator='\t')
+  # DataFetcher's own loaders, so the tables are read exactly as assign.py reads them: Source
+  # Accession trimmed on both tables, and a padded source whose trimmed accession exists
+  # unpadded dropped (hotfix 051c402, prod weekly 2026-12-27: IEDB source ' A4TIF8').
+  build = ctx.scratch() / 'build'
+  (build / 'iedb').mkdir(parents=True)
+  for name in ('peptide.tsv', 'peptide_source.tsv'):
+    (build / 'iedb' / name).symlink_to(ctx.input('iedb_tables', name))
+  fetcher = DataFetcher(build)
+  all_peptides = fetcher.get_all_peptides()
+  all_sources = fetcher.get_all_sources()
   active = pl.read_csv(ctx.input('organism', 'active-species.tsv'), separator='\t')
   out = ctx.out('species')
   for row in active.rows(named=True):
