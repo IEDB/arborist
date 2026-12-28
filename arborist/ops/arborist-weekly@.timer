@@ -1,0 +1,11 @@
+# Weekly Arborist run for deployment %i (see arborist-run@.service).
+[Unit]
+Description=Weekly Arborist %i run
+
+[Timer]
+OnCalendar=Sun *-*-* 05:00:00
+Persistent=true
+Unit=arborist-run@%i.service
+
+[Install]
+WantedBy=timers.target

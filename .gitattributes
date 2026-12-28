@@ -1,0 +1,2 @@
+# git archive writes the commit into arborist/COMMIT, so a run from an exported tree still records its code
+arborist/COMMIT export-subst

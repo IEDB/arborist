@@ -1,0 +1,24 @@
+# One Arborist run as a system service with a hard memory ceiling.
+# %i is the deployment: dev or prod (config /etc/arborist/%i.toml).
+#
+# Installed once by root (Dan/IT), never per run:
+#   cp arborist-run@.service arborist-weekly@.timer /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now arborist-weekly@dev.timer
+# Manual run:  systemctl start arborist-run@dev   (status/logs: arborist status, journalctl -u arborist-run@dev)
+#
+# systemd 239 (EL8) translates MemoryMax= to the cgroup-v1 memory limit; on cgroup v1
+# a user unit cannot set limits, so this must be a system unit.
+
+[Unit]
+Description=Arborist %i run (arborist CLI)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=arborist
+Group=arborist
+WorkingDirectory=/opt/arborist/current
+ExecStart=/opt/arborist/current/_venv/bin/python -m arborist --config /etc/arborist/%i.toml run weekly
+MemoryAccounting=yes
+MemoryMax=26G
+Nice=5
